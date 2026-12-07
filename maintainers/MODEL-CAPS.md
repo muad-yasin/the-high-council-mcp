@@ -7,7 +7,7 @@ One row per model seated in a shipped chain (mock and external seats are exclude
 | Model | Price in / out (USD per 1M tokens) | Price checked | Model's max output | Model's default effort | Our cap: chains | Retry after a cut-off (cap → retry) | Typical judge reply (tokens) |
 |---|---|---|---|---|---|---|---|
 | `anthropic/claude-fable-5-2` | 8 / 40 | 2026-11-10 | 128,000 | high | 128,000: plan-claude-council, plan-high-council, plan-the-high-council | 128,000 → 128,000 | - |
-| `anthropic/claude-haiku-5-5` | 0.5 / 2.5 | 2026-10-30 | 128,000 | medium | 128,000: plan-claude-council, plan-high-council, plan-medium-council, plan-mini-council, plan-the-high-council | 128,000 → 128,000 | - |
+| `anthropic/claude-haiku-5-5` | 0.1 / 0.5 | 2026-12-08 | 128,000 | medium | 128,000: plan-claude-council, plan-high-council, plan-medium-council, plan-mini-council, plan-the-high-council | 128,000 → 128,000 | - |
 | `anthropic/claude-opus-5-5` | 4 / 20 | 2026-10-30 | 128,000 | medium | 128,000: plan-claude-council, plan-high-council, plan-medium-council, plan-the-high-council | 128,000 → 128,000 | - |
 | `anthropic/claude-sonnet-5-5` | 2 / 10 | 2026-10-30 | 128,000 | high | 128,000: plan-claude-council, plan-medium-council, plan-mini-council | 128,000 → 128,000 | - |
 | `ollama/llama3.1` | 0 / 0 | local, $0 by construction | local model (no lab row) | - | 2,000: local-ollama<br>16,000: local-ollama | 2,000 → 4,000<br>16,000 → 32,000 | - |
@@ -17,8 +17,8 @@ One row per model seated in a shipped chain (mock and external seats are exclude
 | `openrouter/minimax/minimax-m3.1-flash` | 0.15 / 0.6 | 2026-10-30 | no published limit found | max | 128,000: plan-china-high-council, plan-china-medium-council, plan-high-council, plan-medium-council, plan-mini-council, plan-the-high-council | 128,000 → 128,000 | - |
 | `openrouter/mistralai/mistral-large-4-0` | 0.7 / 2.1 | 2026-11-01 | no published limit found | high | 128,000: plan-high-council, plan-medium-council, plan-mini-council, plan-the-high-council | 128,000 → 128,000 | - |
 | `openrouter/moonshotai/kimi-k3.1-pro` | 4.4 / 22 | 2026-10-30 | no published limit found | max | 128,000: plan-china-high-council, plan-high-council, plan-the-high-council | 128,000 → 128,000 | - |
-| `openrouter/openai/gpt-6-luna` | 0.11 / 0.55 | 2026-09-27 | 128,000 | medium | 128,000: plan-high-council, plan-medium-council, plan-mini-council, plan-the-high-council | 128,000 → 128,000 | - |
-| `openrouter/openai/gpt-6.1-terra` | 1.2 / 6 | 2026-10-30 | 128,000 | medium | 128,000: plan-mini-council | 128,000 → 128,000 | - |
+| `openrouter/openai/gpt-6-luna` | 0.1 / 0.5 | 2026-09-27 | 128,000 | medium | 128,000: plan-high-council, plan-medium-council, plan-mini-council, plan-the-high-council | 128,000 → 128,000 | - |
+| `openrouter/openai/gpt-6.1-terra` | 1 / 5 | 2026-10-30 | 128,000 | medium | 128,000: plan-mini-council | 128,000 → 128,000 | - |
 | `openrouter/openai/gpt-6.2-astra` | 8 / 40 | 2026-11-23 | 128,000 | medium | 128,000: plan-high-council, plan-the-high-council | 128,000 → 128,000 | - |
 | `openrouter/openai/gpt-6.2-sol` | 2 / 10 | 2026-11-23 | 128,000 | medium | 128,000: plan-high-council, plan-medium-council, plan-the-high-council | 128,000 → 128,000 | - |
 | `openrouter/qwen/qwen3.8-27b` | 0.45 / 3.2 | 2026-10-30 | 128,000 (owner's pick) | xhigh | 128,000: plan-china-high-council, plan-china-medium-council, plan-high-council, plan-mini-council, plan-the-high-council | 128,000 → 128,000 | - |

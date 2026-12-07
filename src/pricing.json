@@ -3,7 +3,7 @@
   "asOf": "2026-10-23",
   "_openrouterCheckedAt": "2026-12-07",
   "_openrouterStaleDays": 45,
-  "_openrouterNote": "The day every openrouter/* row WITHOUT an `expires` date was last compared with OpenRouter's endpoints (scripts/refresh-openrouter-prices.mjs --fetch <folder> --write, answers read the same day): a row WITH a host picture is the dearest eligible host per side, raised or lowered (a row whose dearest figure depends on a price tier counts the higher of today's figure and its dearest eligible host at base price; its tier part is recorded in the row's `tiers` and not yet counted by the spend cap, and its `hosts` block says `tier_driven`), and its `hosts` block records the check date, the host count, the lowest, median and highest price and the filters used. The script refuses to move this date while a row is not on OpenRouter's list or while the answers are not from today. test/pricing-freshness.test.js turns red _openrouterStaleDays + 1 days after it: re-run the script before then (MAN-7). Direct-provider rows (anthropic/, openai/, google/...) are NOT covered by this date: they carry their own _source dates.",
+  "_openrouterNote": "The day every openrouter/* row WITHOUT an `expires` date was last compared with OpenRouter's endpoints (scripts/refresh-openrouter-prices.mjs --fetch <folder> --write, answers read the same day): a row WITH a host picture is the dearest eligible host per side, raised or lowered (a row whose dearest figure depends on a prompt-size tier counts its dearest eligible host at base price; its tier part is the row's `tiers`, which the spend cap and the price pin read at each call's prompt size, and its `hosts` block says `tier_driven`), and its `hosts` block records the check date, the host count, the lowest, median and highest price and the filters used. The script refuses to move this date while a row is not on OpenRouter's list or while the answers are not from today. test/pricing-freshness.test.js turns red _openrouterStaleDays + 1 days after it: re-run the script before then (MAN-7). Direct-provider rows (anthropic/, openai/, google/...) are NOT covered by this date: they carry their own _source dates.",
   "_asOf": "Machine-readable date for the table as a whole (0.7.8): the OLDEST date every entry was last checked against its price source (its lab's page, or the OpenRouter list its _source names), so it errs old. Some entries were re-checked since (see _note and their _source); none is older. `council doctor` and `--dry-run` print it and warn past 60 days. Move it forward only when every entry has been re-checked on or after the new date. A row whose provider has retired the model or no longer lists a price (the deprecated and discontinued ones) counts as checked on the read date but keeps the figure the table already had for it, and says so in its `_source`: the date records the read, not that figure. The test (test/price-table-date.test.js) binds it to real check dates: every openrouter/ row by _openrouterCheckedAt, every direct row by the newest `read YYYY-MM-DD` in its `_source`; mock rows are not priced from a page.",
   "_critiqueTokensNote": "critiqueTokens on an entry (0.7.8) is that model's typical output for one panel review, measured from the author's own runs (reasoning models spend most of it thinking, so it runs well past the old flat 5000). Used only by the dry-run and doctor estimate, and only to RAISE a chain's estimate.critiqueTokens for that seat, never to lower it; a seat's own estimate.critiqueTokens overrides both. The spend cap does not read it: it always projects the seat's full maxTokens.",
   "anthropic/claude-fable-5-1": {
@@ -282,9 +282,9 @@
     }
   },
   "openrouter/openai/gpt-5.6-luna": {
-    "in": 0.22,
-    "out": 1.32,
-    "_source": "openrouter.ai/api/v1/models, checked 2026-09-20; openrouter.ai/api/v1/models/openai/gpt-5.6-luna/endpoints and the model page, read 2026-11-01: counted price set to the dearest eligible host at base price 0.22/1.32 per Mtok (5 hosts; its price tier is not counted yet), was 0.2/1.2",
+    "in": 0.2,
+    "out": 1.2,
+    "_source": "openrouter.ai/api/v1/models, checked 2026-09-20; openrouter.ai/api/v1/models/openai/gpt-5.6-luna/endpoints and the model page, read 2026-11-01: counted price set to the dearest eligible host at base price 0.22/1.32 per Mtok (5 hosts; its price tier is not counted yet), was 0.2/1.2; openrouter.ai/api/v1/models/openai/gpt-5.6-luna/endpoints and the model page, read 2026-12-07: counted price set to the dearest eligible host at base price 0.2/1.2 per Mtok (3 hosts; its price tier is in the row's tiers, counted at each call's prompt size), was 0.22/1.32",
     "critiqueTokens": 3000,
     "_critiqueTokens": "median panel-review output over 27 panel stages in 6 real run(s), 2026-09-20..25, rounded up to 500",
     "cache_read": 0.022,
@@ -337,13 +337,13 @@
       "count": 28,
       "providers": 22,
       "in": {
-        "low": 0.0501,
-        "median": 0.20585,
+        "low": 0.0503,
+        "median": 0.21835,
         "high": 0.45
       },
       "out": {
-        "low": 0.2004,
-        "median": 0.798,
+        "low": 0.42,
+        "median": 0.888,
         "high": 1.8
       },
       "filters": [
@@ -369,12 +369,12 @@
       "providers": 32,
       "in": {
         "low": 0.036,
-        "median": 0.15,
+        "median": 0.1698,
         "high": 0.45
       },
       "out": {
         "low": 0.25,
-        "median": 0.6786,
+        "median": 0.78,
         "high": 1.8
       },
       "filters": [
@@ -387,9 +387,9 @@
     }
   },
   "openrouter/qwen/qwen3.7-plus": {
-    "in": 0.4,
-    "out": 1.6,
-    "_source": "openrouter.ai/api/v1/models, checked 2026-09-20; raised to the list 0.40 / 1.60 on 2026-10-03 (0.8.1 M7): the 0.32 / 1.28 read then was a 'limited-time 20% off' (thc-research 30 C9, B6), so the cap under-projected by 20%.",
+    "in": 0.32,
+    "out": 1.28,
+    "_source": "openrouter.ai/api/v1/models, checked 2026-09-20; raised to the list 0.40 / 1.60 on 2026-10-03 (0.8.1 M7): the 0.32 / 1.28 read then was a 'limited-time 20% off' (thc-research 30 C9, B6), so the cap under-projected by 20%.; openrouter.ai/api/v1/models/qwen/qwen3.7-plus/endpoints and the model page, read 2026-12-07: counted price set to the dearest eligible host at base price 0.32/1.28 per Mtok (2 hosts; its price tier is in the row's tiers, counted at each call's prompt size), was 0.4/1.6",
     "critiqueTokens": 2500,
     "_critiqueTokens": "median panel-review output over 27 panel stages in 6 real run(s), 2026-09-20..25, rounded up to 500",
     "cache_read": 0.064,
@@ -426,20 +426,20 @@
     "_source": "openrouter.ai/api/v1/models, checked 2026-09-22; openrouter.ai/api/v1/models/deepseek/deepseek-v4-pro/endpoints and the model page, read 2026-11-01: counted price set to the dearest eligible host 1.91/3.83 per Mtok (13 hosts), was 0.96/1.91",
     "critiqueTokens": 7500,
     "_critiqueTokens": "median panel-review output over 17 panel stages in 2 real run(s), 2026-09-20..25, rounded up to 500",
-    "cache_read": 0.22,
+    "cache_read": 0.2,
     "cache_basis_in": 1.91,
     "hosts": {
       "checked": "2026-12-07",
       "count": 7,
       "providers": 6,
       "in": {
-        "low": 0.59488,
-        "median": 1.3,
+        "low": 0.89,
+        "median": 1.416,
         "high": 1.91
       },
       "out": {
-        "low": 1.18976,
-        "median": 2.6,
+        "low": 1.5357,
+        "median": 2.832,
         "high": 3.83
       },
       "filters": [
@@ -462,12 +462,12 @@
       "count": 16,
       "providers": 14,
       "in": {
-        "low": 0.1259,
-        "median": 1.315,
+        "low": 0.2737,
+        "median": 1.32,
         "high": 1.32
       },
       "out": {
-        "low": 0.41976,
+        "low": 2.6,
         "median": 3.96,
         "high": 4.4
       },
@@ -577,7 +577,7 @@
   "openrouter/openai/gpt-5.6-sol": {
     "in": 5.0,
     "out": 30.0,
-    "_source": "openrouter.ai/api/v1/models, checked 2026-09-22; openrouter.ai/api/v1/models/openai/gpt-5.6-sol/endpoints and the model page, read 2026-11-11: counted price set to the dearest eligible host at base price 4.4/22.0 per Mtok (5 hosts; its price tier is not counted yet), was 2/10; openrouter.ai/api/v1/models/openai/gpt-5.6-sol/endpoints and the model page, read 2026-12-07: counted price set to the dearest eligible host at base price 5.0/30.0 per Mtok (3 hosts; its price tier is not counted yet), was 4.4/22",
+    "_source": "openrouter.ai/api/v1/models, checked 2026-09-22; openrouter.ai/api/v1/models/openai/gpt-5.6-sol/endpoints and the model page, read 2026-11-11: counted price set to the dearest eligible host at base price 4.4/22.0 per Mtok (5 hosts; its price tier is not counted yet), was 2/10; openrouter.ai/api/v1/models/openai/gpt-5.6-sol/endpoints and the model page, read 2026-12-07: counted price set to the dearest eligible host at base price 5.0/30.0 per Mtok (3 hosts; its price tier is in the row's tiers, counted at each call's prompt size), was 4.4/22",
     "cache_read": 0.5,
     "cache_write": 6.25,
     "cache_basis_in": 4.4,
@@ -914,9 +914,9 @@
     }
   },
   "openrouter/openai/gpt-5.5": {
-    "in": 5.5,
-    "out": 33.0,
-    "_source": "openrouter.ai/openai/gpt-5.5, checked 2026-09-17; openrouter.ai/api/v1/models/openai/gpt-5.5/endpoints and the model page, read 2026-11-01: counted price set to the dearest eligible host at base price 5.5/33.0 per Mtok (4 hosts; its price tier is not counted yet), was 5/30",
+    "in": 5.0,
+    "out": 30.0,
+    "_source": "openrouter.ai/openai/gpt-5.5, checked 2026-09-17; openrouter.ai/api/v1/models/openai/gpt-5.5/endpoints and the model page, read 2026-11-01: counted price set to the dearest eligible host at base price 5.5/33.0 per Mtok (4 hosts; its price tier is not counted yet), was 5/30; openrouter.ai/api/v1/models/openai/gpt-5.5/endpoints and the model page, read 2026-12-07: counted price set to the dearest eligible host at base price 5.0/30.0 per Mtok (2 hosts; its price tier is in the row's tiers, counted at each call's prompt size), was 5.5/33",
     "cache_read": 0.55,
     "cache_basis_in": 5.0,
     "tiers": [{"from":272000,"in":10,"out":45}],
@@ -985,12 +985,12 @@
       "providers": 17,
       "in": {
         "low": 0.0069,
-        "median": 0.833,
+        "median": 1.043,
         "high": 1.4
       },
       "out": {
         "low": 1.75,
-        "median": 3.96,
+        "median": 4.4,
         "high": 8
       },
       "filters": [
@@ -1035,9 +1035,9 @@
     }
   },
   "openrouter/openai/gpt-6-luna": {
-    "in": 0.11,
-    "out": 0.55,
-    "_source": "openrouter.ai/api/v1/models, checked 2026-09-27 - added for plan-daily-7; openrouter.ai/api/v1/models/openai/gpt-6-luna/endpoints and the model page, read 2026-11-01: counted price set to the dearest eligible host at base price 0.11/0.55 per Mtok (4 hosts; its price tier is not counted yet), was 0.1/0.5",
+    "in": 0.1,
+    "out": 0.5,
+    "_source": "openrouter.ai/api/v1/models, checked 2026-09-27 - added for plan-daily-7; openrouter.ai/api/v1/models/openai/gpt-6-luna/endpoints and the model page, read 2026-11-01: counted price set to the dearest eligible host at base price 0.11/0.55 per Mtok (4 hosts; its price tier is not counted yet), was 0.1/0.5; openrouter.ai/api/v1/models/openai/gpt-6-luna/endpoints and the model page, read 2026-12-07: counted price set to the dearest eligible host at base price 0.1/0.5 per Mtok (4 hosts; its price tier is in the row's tiers, counted at each call's prompt size), was 0.11/0.55",
     "cache_read": 0.011,
     "cache_write": 0.1375,
     "cache_basis_in": 0.1,
@@ -1067,13 +1067,13 @@
     }
   },
   "openrouter/anthropic/claude-haiku-5.5": {
-    "in": 0.55,
-    "out": 2.75,
-    "_source": "openrouter.ai/api/v1/models and its endpoint lists, checked 2026-10-15 - added for plan-high-council. The dearest figure on any endpoint, which is what the cap must project against: above 100,000 prompt tokens Haiku 5.5 costs 0.50 / 2.50 (0.55 / 2.75 on the regional endpoints, +10%); up to that it is 0.10 / 0.50 (0.11 / 0.55 regional). The cap projects this high figure until src/cost.js learns prompt-length tiers, so a dry run over-states a review under 100,000 tokens",
+    "in": 0.1,
+    "out": 0.5,
+    "_source": "openrouter.ai/api/v1/models and its endpoint lists, checked 2026-10-15 - added for plan-high-council. The dearest figure on any endpoint, which is what the cap must project against: above 100,000 prompt tokens Haiku 5.5 costs 0.50 / 2.50 (0.55 / 2.75 on the regional endpoints, +10%); up to that it is 0.10 / 0.50 (0.11 / 0.55 regional). The cap projects this high figure until src/cost.js learns prompt-length tiers, so a dry run over-states a review under 100,000 tokens; openrouter.ai/api/v1/models/anthropic/claude-haiku-5.5/endpoints and the model page, read 2026-12-07: counted price set to the dearest eligible host at base price 0.1/0.5 per Mtok (5 hosts; its price tier is in the row's tiers, counted at each call's prompt size), was 0.55/2.75",
     "cache_read": 0.011,
     "cache_write": 0.1375,
     "cache_basis_in": 0.1,
-    "tiers": [{"from":100000,"in":0.55,"out":2.75}],
+    "tiers": [{"from":100000,"in":0.5,"out":2.5}],
     "hosts": {
       "checked": "2026-12-07",
       "count": 5,
@@ -1304,9 +1304,9 @@
     }
   },
   "openrouter/openai/gpt-6.1-sol": {
-    "in": 2.2,
-    "out": 11.0,
-    "_source": "OpenAI list price is 2/10 (developers.openai.com/api/docs/pricing and OpenRouter's openai endpoint, read 2026-09-30). Priced at 2.2/11, the dearest ZDR-tagged endpoint (azure/eu and azure/us); a plain first-party route (2/10) is about 9% cheaper than this row, the row being 10% dearer (the safe direction). No critiqueTokens: no measurement yet (brief 31)",
+    "in": 2.0,
+    "out": 10.0,
+    "_source": "OpenAI list price is 2/10 (developers.openai.com/api/docs/pricing and OpenRouter's openai endpoint, read 2026-09-30). Priced at 2.2/11, the dearest ZDR-tagged endpoint (azure/eu and azure/us); a plain first-party route (2/10) is about 9% cheaper than this row, the row being 10% dearer (the safe direction). No critiqueTokens: no measurement yet (brief 31); openrouter.ai/api/v1/models/openai/gpt-6.1-sol/endpoints and the model page, read 2026-12-07: counted price set to the dearest eligible host at base price 2.0/10.0 per Mtok (3 hosts; its price tier is in the row's tiers, counted at each call's prompt size), was 2.2/11",
     "cache_read": 0.11,
     "cache_write": 2.75,
     "cache_basis_in": 2.0,
@@ -1454,9 +1454,9 @@
     }
   },
   "openrouter/openai/gpt-6.1-terra": {
-    "in": 1.2,
-    "out": 6.0,
-    "_source": "openrouter.ai/api/v1/models/openai/gpt-6.1-terra/endpoints and openrouter.ai/api/v1/endpoints/zdr, read 2026-10-30: list price 1.0/5.0 per Mtok; priced at 1.2/6.0, the azure/eu endpoint, the only ZDR endpoint (a ZDR-only account reaches no other), because the price pin sends this row as max_price and a row at list price would shut that endpoint out",
+    "in": 1.0,
+    "out": 5.0,
+    "_source": "openrouter.ai/api/v1/models/openai/gpt-6.1-terra/endpoints and openrouter.ai/api/v1/endpoints/zdr, read 2026-10-30: list price 1.0/5.0 per Mtok; priced at 1.2/6.0, the azure/eu endpoint, the only ZDR endpoint (a ZDR-only account reaches no other), because the price pin sends this row as max_price and a row at list price would shut that endpoint out; openrouter.ai/api/v1/models/openai/gpt-6.1-terra/endpoints and the model page, read 2026-12-07: counted price set to the dearest eligible host at base price 1.0/5.0 per Mtok (3 hosts; its price tier is in the row's tiers, counted at each call's prompt size), was 1.2/6",
     "cache_read": 0.05,
     "cache_write": 1.25,
     "cache_basis_in": 1.0,
@@ -1674,9 +1674,10 @@
     "_source": "platform.claude.com/docs/en/about-claude/pricing, read 2026-10-30: Claude Opus 5.5 \"$4 / MTok\" base input, \"$20 / MTok\" output. The page's $8 / $40 line for Opus 5.5 is fast mode (a speed the harness never sends) and is not used; there is no prompt-size tier"
   },
   "anthropic/claude-haiku-5-5": {
-    "in": 0.5,
-    "out": 2.5,
-    "_source": "platform.claude.com/docs/en/about-claude/pricing, read 2026-10-30: Claude Haiku 5.5 is priced by prompt length: \"for prompts up to 100,000 tokens\" $0.10 / $0.50 per MTok and \"for prompts over 100,000 tokens\" $0.50 / $2.50. Priced at the over-100,000 tier so the cap never projects less than a long prompt bills"
+    "in": 0.1,
+    "out": 0.5,
+    "tiers": [{"from":100001,"in":0.5,"out":2.5}],
+    "_source": "platform.claude.com/docs/en/models/haiku-5-5/overview, read 2026-12-08: Input \"$0.10 / MTok for prompts up to 100,000 tokens; $0.50 / MTok for prompts over 100,000 tokens\", Output \"$0.50 / MTok for prompts up to 100,000 tokens; $2.50 / MTok for prompts over 100,000 tokens\". The base is the short-prompt pair; the tier from 100,001 tokens (\"over 100,000\") is the long-prompt pair, which the spend cap and the counted cost read at each call's prompt size (src/price-table.js rateFor; ROADMAP 206, owner's yes 8 Dec 2026). Read 2026-10-30 before: the same two pairs, then priced at the long-prompt pair for every prompt"
   },
   "anthropic/claude-sonnet-5-5": {
     "in": 2.0,
