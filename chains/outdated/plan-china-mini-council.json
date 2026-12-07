@@ -190,8 +190,8 @@
       },
       {
         "provider": "openrouter",
-        "model": "stepfun/step-5-preview",
-        "lab": "step-5-preview",
+        "model": "stepfun/step-5",
+        "lab": "step-5",
         "maxTokens": 64000,
         "layer": 2,
         "extra": {

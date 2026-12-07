@@ -805,7 +805,7 @@
       "source": "openrouter-models",
       "defaultAboveHigh": true
     },
-    "openrouter/stepfun/step-5-preview": {
+    "openrouter/stepfun/step-5": {
       "form": "openrouter-effort",
       "maxOutput": 64000,
       "defaultEffort": "medium",
