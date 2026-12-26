@@ -100,7 +100,12 @@ test('D1: the dry run keeps ONE row per call group for an unmarked selected seat
       assert.ok(!rows.some(r => /-x[23]$/.test(r.label) && SELECTED8.includes(r.seat.slice('openrouter/'.length))), `${name}: no cache-group rows for a selected seat`);
       if (maximum) continue;
       for (const r of rows.filter(r => SELECTED8.includes(r.seat.slice('openrouter/'.length)) && r.label !== 'network-retries')) {   // network-retries is 3 x another row's per-call figure, which carries the premium already
-        const id = r.seat.slice('openrouter/'.length), p = C.priceOf('openrouter', id);
+        // CHANGED ACCEPTED. Use the independent table per call instead of
+        // applying the short price to rows exceeding the prompt threshold.
+        const id = r.seat.slice('openrouter/'.length);
+        const base = SHIPPED['openrouter/' + id];
+        const perCall = Math.ceil(r.input / (r.times ?? 1));
+        const p = base.tiers?.findLast(t => perCall >= t.from) ?? base;
         assert.ok(near(r.usd, (r.input / 1e6) * p.in * writeMultOfRow(id) + (r.output / 1e6) * p.out, 1e-7), `${name} ${r.label} (${id}): ${r.usd}`);
         seen++;
       }

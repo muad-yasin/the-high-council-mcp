@@ -7,6 +7,7 @@
 // the report (the replay exposure of the other late sections). A note that cannot be added without hiding that HANDOFF.md was already changed is refused, never worked around.
 //
 // Exit 0 recorded, 2 refused (nothing written), 1 recorded in the sidecar but a derived copy could not be written (the next note-add rebuilds both from the sidecar).
+import { hasRoute } from './route-store.js';
 import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, unlinkSync, appendFileSync, writeSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { LOCK_HEADING, LOCK_MARKER } from './criteria-lock.js';
@@ -186,6 +187,7 @@ export function noteAddCommand(positional, { work = process.cwd(), note, objecti
   const [runArg, extra] = positional;
   if (!runArg || extra !== undefined || typeof note !== 'string' || (objection !== undefined && typeof objection !== 'string')) { err('usage: council note-add <run folder> --note "<up to 600 characters>" [--objection <O-id>]'); return 2; }   // A-DRAFT
   const runDir = resolve(work, runArg);
+  if (hasRoute(runDir)) { err('Unsupported run revision'); return 2; }
   const shownRun = terminalSafe(runArg);
   if (!existsSync(join(runDir, 'run.json'))) { err(`note-add: ${shownRun} is not a run folder. Nothing was written.`); return 2; }   // A-DRAFT
   const problem = noteProblem(note);

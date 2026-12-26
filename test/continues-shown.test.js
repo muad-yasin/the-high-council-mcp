@@ -14,6 +14,8 @@
 //   CN-2w  NAMED PIN (unit): a copy its seat withdrew, or withdraws in the same reply, is refused for "continues".
 // A NAMED PIN passes before and after the change; its FAIL CONDITION is in its title.
 // RED BASE 6eb41961 (src/ and test/helpers/ identical at bbad2f50): CN-1a, CN-1b, CN-1d and CN-2 fail at "no relation refusal" (continues_not_standing).
+import './helpers/approved-session.js';
+import { CANDIDATE_RUN } from '../src/run-revision.js';
 import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import * as HB from './held-prompts/held-084-b.js';
@@ -175,4 +177,20 @@ test('CN-2w NAMED PIN (passes before and after the change; FAIL CONDITION: a cop
   const withdrawn = new Map([[COPY, { base: COPY, problemNorm: 'no retry limit is specified.', state: 'withdrawn' }]]);
   assert.equal(assignIds({ lab: 'lb', failures: [f], own: withdrawn, held: new Set([COPY]) }).unreadable?.why, 'continues_not_standing', 'its history holds the copy as withdrawn');
   assert.equal(assignIds({ lab: 'lb', failures: [f], own: new Map(), held: new Set([COPY]), withdrawnNow: new Set([COPY]) }).unreadable?.why, 'continues_not_standing', 'the same reply withdraws it');
+});
+
+test('a shown foreign reference remains a separate raise, with or without a formal ruling', async () => {
+  setHeldForTest(LIVE);
+  const id = idOf(3);
+  for (const support of [false, true]) {
+    const lines = [];
+    const extra = support ? { rulings: [{ id, ruling: 'sustain', reason: 'Missing limit.' }] } : {};
+    const s = await scenario({ answerBack: true, l1Severity: 3, lines, runExtra: { runRevision: CANDIDATE_RUN },
+      overrides: { ...FINAL_READ_OK, 'panel-1-lb': verdictOf([restated(3, id)], extra) } });
+    assert.ok(refsOf(s.prompts.get('panel-1-lb').user).includes(id));
+    assert.deepEqual(refusals(lines, 'lb'), []);
+    assert.deepEqual(ownFailureOf(s.result, 'lb').map(f => f.id), [objectionId('lb', bareFailureOf(3))]);
+    assert.deepEqual(ownFailureOf(s.result, 'la').map(f => f.id), [id]);
+    assert.deepEqual((s.result.severityRun.sustains ?? []).map(i => i.id), support ? [id] : []);
+  }
 });

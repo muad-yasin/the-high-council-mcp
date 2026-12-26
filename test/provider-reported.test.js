@@ -156,7 +156,10 @@ test('the real CLI to the end of a run: report.json\'s totals.providerReported e
   writeFileSync(join(work, 'tasks', 'x.md'), 'Plan a tiny change.\n');
   const base = JSON.parse(readFileSync(join(root, 'chains', 'mock-debate.json'), 'utf8'));
   writeFileSync(join(work, 'chains', 'c.json'), JSON.stringify({ ...base, name: 'c', seats: { ...base.seats, criteria: { provider: 'openrouter', model: 'anthropic/claude-opus-5', maxTokens: 500, baseUrl: `http://127.0.0.1:${srv.address().port}` } } }));
-  const RUN = '2026-11-04T07-30-00-000Z'; const runDir = join(work, 'runs', RUN);
+  // The actual CLI reads its clock. Keep this synthetic run inside its 30-day window.
+  const now = Date.now();
+  const RUN = new Date(now - 86400000).toISOString().replace(/[:.]/g, '-');
+  const runDir = join(work, 'runs', RUN);
   const env = { PATH: process.env.PATH, HOME: work, OPENROUTER_API_KEY: `sk-or-v1-${'e'.repeat(40)}`, COUNCIL_ALLOW_LOOPBACK_KEY_HOST: '1' };
   const run = args => new Promise(done => { const c = spawn(process.execPath, [cli, ...args], { cwd: work, env, stdio: ['ignore', 'pipe', 'pipe'] }); let o = ''; c.stdout.on('data', d => { o += d; }); c.stderr.on('data', d => { o += d; }); c.on('exit', code => done({ code, out: o })); });
   let spend;
@@ -166,7 +169,11 @@ test('the real CLI to the end of a run: report.json\'s totals.providerReported e
   const counter = providerReportedOf(runDir);
   assert.ok(counter && counter.attempts >= 1, 'the folder holds the paid criteria stage with its figure');
   assert.deepEqual(report.totals.providerReported, counter, 'report.json totals.providerReported (the main-run fold) is the reader\'s answer for the folder');
-  const row = spendReport(join(work, 'runs'), { days: 3650, now: Date.parse('2026-11-05T00:00:00Z') }).runs.find(r => r.id === RUN);
+  const records = join(work, 'runs');
+  const row = spendReport(records, { days: 30, now }).runs.find(r => r.id === RUN);
+  assert.ok(row, 'the CLI and reader have the same recent record');
+  assert.equal(spendReport(records, { days: 30, now: now + 31 * 86400000 }).runs.length, 0,
+    'the same record eventually ages out of the window');
   assert.deepEqual(row.providerReported, counter, 'and so is the spend row');
   assert.ok(Math.abs(report.totals.usd - row.usd) < 1e-9, 'and the run\'s usd is the same in both: the counter is in no total');
   const line = `provider-reported cost (unverified; the provider reports it in credits): ${Number(counter.cost.toFixed(6))} for ${counter.attempts} attempt(s); THC counted $`;

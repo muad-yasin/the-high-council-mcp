@@ -143,6 +143,7 @@ export function escalatedSignoffBlock({ end, escalations, replies = [], signoff 
   const line = o => {
     const raised = `${o.id} (raised by ${o.lab}, layer ${o.layer}${label(o)})`;
     if (o.result === 'overruled') return `- ${raised}: overruled by every judge of layer ${o.to_layer} in round ${o.pass}. Reasons given: ${o.rulings.filter(r => r.reason).map(r => `${r.lab}: ${r.reason}`).join(' / ')}${o.stays_open === true ? ` It stays open: it is rated 4 or above, is not rated, or was once rated 7 or above, so the ruling closed nothing${!standing || standing.has(`${o.seat ?? o.lab}\u0000${o.id}`) ? ', and it is listed under Unresolved dissent' : ''}.` : ''}`;   // 0.8.4 S5 (A-DRAFT)
+    if (o.retained_by) return [`- ${raised}`, o.result, ...o.sustained_by].join(' · ');
     if (o.result === 'sustained') return `- ${raised}: sustained in round ${o.pass} by ${(o.adopted_as || []).map(a => `${a.lab} (layer ${o.to_layer})`).join(' and ')}, whose objection it then was (${(o.adopted_as || []).map(a => a.id).join(', ')}). Final status: ${(o.adopted_as || []).map(a => finalOf(a, o.pass)).join('; ')}.`;
     // FIX F2: "listed under Unresolved dissent" only when the dispute stage's open set holds it (`standing`: seat key + id); otherwise its final status, in the approved form of the sustained line (reuse, no new sentence).
     const key = `${o.seat ?? o.lab}\u0000${o.id}`;
@@ -179,7 +180,7 @@ export const notDebatedNextWords = n => (n?.next === 'debated_after_send_back' &
 
 export function notDebatedNext(entry, escalation, { layerDebates = [], answerBackReplies = [], escalatedSignoff = null } = {}) {
   const after = Number.isInteger(escalation?.pass) ? escalation.pass : 0;
-  if ((layerDebates || []).some(d => d?.pass > after && (d.objections || []).some(o => o?.id === entry?.id && o.outcome !== 'not_debated' && Array.isArray(o.posts) && o.posts.length > 0))) return 'debated_after_send_back';
+  if ((layerDebates || []).some(d => !d?.cut && d?.pass > after && (d.objections || []).some(o => o?.id === entry?.id && o.outcome !== 'not_debated' && Array.isArray(o.posts) && o.posts.length > 0))) return 'debated_after_send_back';
   if ((answerBackReplies || []).some(r => r?.id === entry?.id && r.effect === 'withdrawn' && r.round > (escalation?.round ?? 0))) return 'withdrawn';
   if (escalatedSignoff) return 'standing_dissent';
   return 'pending';

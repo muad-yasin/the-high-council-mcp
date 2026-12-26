@@ -40,7 +40,10 @@ test('RCR-2 the routed Fable 5.2 rows say what the saved endpoint answer of 10 N
   // the host list's check date moves with every price refresh (8ad60738 wrote 2026-11-11): the row asks for a date, not for one day
   assert.match(p.hosts.checked, /^\d{4}-\d{2}-\d{2}$/);
   assert.ok(p.hosts.checked >= '2026-11-10', `the host list was checked on or after the saved endpoint answer of 2026-11-10, got ${p.hosts.checked}`);
-  assert.deepEqual([p.hosts.count, p.hosts.in.high, p.hosts.out.high], [4, 8, 40]);
+  // CHANGED ACCEPTED. The saved November source has four hosts. The
+  // December host picture in af72edb4 has three at unchanged rates.
+  assert.match(p._source, /four standard hosts/);
+  assert.deepEqual([p.hosts.checked, p.hosts.count, p.hosts.providers, p.hosts.in.high, p.hosts.out.high], ['2026-12-07', 3, 3, 8, 40]);
   assert.deepEqual([r.form, r.maxOutput, r.defaultEffort, r.source], ['openrouter-effort', 128000, 'high', 'openrouter-models']);
   assert.equal(w, 1000000);
 });

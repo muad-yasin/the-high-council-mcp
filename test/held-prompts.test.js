@@ -183,8 +183,8 @@ test('the stall-escalation batch (held-escalation.js): recorded all together or 
 // included) is red; a held file nothing owns is red; a partner test with no held file is red; and this file importing any held file but the seven (the old way to append) is red. Each direction is its own test, so a red is never hidden behind another.
 const heldDir = join(root, 'test', 'held-prompts');
 const heldFiles = readdirSync(heldDir).filter(f => f.endsWith('.js')).sort();
-const partners = readdirSync(join(root, 'test')).filter(f => /^held-prompts-084-.+\.test\.js$/.test(f)).sort();
-const heldOf = partner => `held-084-${partner.slice('held-prompts-084-'.length, -'.test.js'.length)}.js`;
+const partners = readdirSync(join(root, 'test')).filter(f => /^held-prompts-08[45]-.+\.test\.js$/.test(f)).sort();
+const heldOf = partner => partner.replace('held-prompts-', 'held-').replace(/\.test\.js$/, '.js');
 const importedHere = [...readFileSync(fileURLToPath(import.meta.url), 'utf8').matchAll(/^import [^\n]*? from '\.\/held-prompts\/([^'\n]+\.js)';/gm)].map(m => m[1]).sort();
 
 test('no name is drafted in two held files: every file of test/held-prompts/ is loaded and each exported name has ONE binding (a re-export of the same function is one draft: held-083.js re-exports the notes lane\'s four reviewNotes names)', async () => {

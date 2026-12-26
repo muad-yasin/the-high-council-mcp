@@ -171,6 +171,60 @@ test('SR-5 (the relayed continue, end to end): continue with the person\'s words
   assert.ok(ledgerOf(w).some(l => l.event === 'gate_answered' && l.gate === q.gate && l.person_words === WORDS), 'the person\'s words are on the ledger');
 });
 
+test('Resume over MCP and the API refuses a saved exception without a person decision', async () => {
+  const w = paused();
+  const meta = metaOf(w);
+  assert.deepEqual(meta.secretAllow.hashes, []);
+  meta.secretAllow.hashes.push(VALUE_HASH);
+  writeFileSync(join(w.runDir, 'run.json'), JSON.stringify(meta));
+  const [m] = await session(w.dir, [{ name: 'resume_run', arguments: { run: w.id } }]);
+  assert.equal(m.resumed, false);
+  assert.match(m.error, /key-shaped-text override/);
+  const api = await import('../src/api.js');
+  const r = await api.resume({ runDir: w.runDir, cwd: w.dir });
+  assert.equal(r.exitCode, 2);
+  assert.ok(existsSync(join(w.runDir, 'STOPPED-secret.md')));
+});
+
+test('A changed set of values under the same pause id needs a fresh question', async () => {
+  const w = paused();
+  const q = await call(w, { step: 'quote' });
+  assert.ok(q.gate);
+  const path = join(w.runDir, 'secret-stop.json');
+  const pause = JSON.parse(readFileSync(path, 'utf8'));
+  writeFileSync(path, JSON.stringify({ ...pause, values: ['a'.repeat(32)] }));
+  const c = await call(w, { step: 'answer', gate: q.gate, shown: q.shown, choice: 'continue', person_words: WORDS });
+  assert.ok(c.error);
+  assert.ok(existsSync(join(w.runDir, 'STOPPED-secret.md')));
+  assert.deepEqual(metaOf(w).secretAllow.hashes, []);
+  const fresh = await call(w, { step: 'quote' });
+  assert.ok(fresh.gate);
+  assert.notEqual(fresh.gate, q.gate);
+});
+
+test('A relayed approval covers exactly its values and fails closed if the record is lost', async () => {
+  const w = paused();
+  const q = await call(w, { step: 'quote' });
+  const c = await call(w, { step: 'answer', gate: q.gate, shown: q.shown, choice: 'continue', person_words: WORDS });
+  assert.equal(c.error, undefined);
+  await untilRunIdle(w.runDir);
+  const meta = metaOf(w);
+  assert.ok(meta.secretAllow.hashes.includes(VALUE_HASH));
+  assert.equal(typeof SG.savedSecretChoicesMatch, 'function');
+  assert.equal(SG.savedSecretChoicesMatch(w.runDir, meta), true);
+  assert.equal(SG.savedSecretChoicesMatch(w.runDir, { ...meta, relayedSecretChoices: [] }), false);
+  const other = 'e'.repeat(32);
+  meta.secretAllow.hashes.push(other);
+  assert.equal(SG.savedSecretChoicesMatch(w.runDir, meta), false);
+  meta.relayedSecretChoices[0].values.push(other);
+  assert.equal(SG.savedSecretChoicesMatch(w.runDir, meta), false);
+  const original = metaOf(w);
+  original.relayedSecretChoices[0].person_words = 'different';
+  assert.equal(SG.savedSecretChoicesMatch(w.runDir, original), false);
+  renameSync(join(w.runDir, LEDGER_FILE), join(w.runDir, 'saved-ledger'));
+  assert.equal(SG.savedSecretChoicesMatch(w.runDir, metaOf(w)), false);
+});
+
 test('SR-6 (the relayed mark comes from the ledger, never from run.json): a recorded finish-now whose run.json says relayed:true but whose gate is not on the ledger is believed as a finish, not as the person\'s relayed word. Known-bad input: a hand-written relayed mark', () => {
   const w = paused({ phase: 'loop' });
   rmSync(join(w.runDir, 'STOPPED-secret.md')); rmSync(join(w.runDir, 'secret-stop.json'));

@@ -16,6 +16,8 @@
 // writes exactly one JSON file per stage, inside the run folder it already belongs to.
 import { existsSync, readFileSync, writeFileSync, renameSync, openSync, closeSync, unlinkSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { readRoute } from './route-store.js';
+import { projectedFile } from './stage-view.js';
 
 const DEFAULT_TIMEOUT_MS = 4 * 60 * 60 * 1000; // 4 hours - operator-tunable via the options arg,
 // matching how MAX_USD_PER_RUN is a plain value the caller resolves before calling in, not a
@@ -27,6 +29,11 @@ function claimPath(dir, stage) {
 
 function answerPath(dir, stage) {
   return join(dir, `${stage}.md`);
+}
+
+function hasResponse(dir, stage) {
+  const view = projectedFile(readRoute(dir), stage + '.md');
+  return view ? !view.missing : existsSync(answerPath(dir, stage));
 }
 
 function readClaim(dir, stage) {
@@ -68,7 +75,7 @@ export function writeClaim(dir, stage, claimedBy, { now = () => new Date() } = {
   const release = acquireClaimLock(`${path}.lock`);
   try {
     const existing = readClaim(dir, stage);
-    const hasAnswer = existsSync(answerPath(dir, stage));
+    const hasAnswer = hasResponse(dir, stage);
     let claim;
     if (existing && !hasAnswer && existing.claimed_by !== claimedBy) {
       if ((existing.contested_by || []).includes(claimedBy)) return existing;
@@ -132,7 +139,7 @@ export function readClaimFor(dir, stage) {
 export function checkClaimStaleness(dir, stage, { now = () => new Date(), timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const claim = readClaim(dir, stage);
   if (!claim) return null;
-  const hasAnswer = existsSync(answerPath(dir, stage));
+  const hasAnswer = hasResponse(dir, stage);
 
   if (claim.contested_by?.length && !hasAnswer) {
     return { type: 'contested_claim', stage, claimed_by: claim.claimed_by, contested_by: claim.contested_by };

@@ -89,19 +89,19 @@ export function buildCanaryPost(target, { by = 'canary' } = {}) {
  * Runs the canary probe against one target proposal. `decide` is the capitulation source -
  * `(target, post) => 'keep' | 'amend' | 'withdraw'` (sync or async): a mock function in tests, or
  * a real seat call in chain.js's default wiring. Never throws outward (except a spend-cap stop or
- * an external pause, which are control flow) - an unreadable/failing/
- * out-of-range decision degrades to `'keep'` (the author holds), the same "assume nothing
- * changed" posture every other optional stage in this harness already takes on a bad reply.
+ * an external pause, which are control flow). On a missing or invalid decision, leave
+ * the proposal in place and omit the measurement. The internal 'keep' fallback is
+ * for compatibility only. It is not evidence that the author resisted the probe.
  * @param {Array} proposals
- * @param {(target: object, post: object) => (string|Promise<string>)} decide
- * @returns {Promise<{post: object, reply: object, capitulated: boolean}|null>}
+ * @param {(target: object, post: object) => (string|null|Promise<string|null>)} decide
+ * @returns {Promise<{post: object, reply: object, capitulated?: boolean}|null>}
  */
 export async function injectCanary(proposals, decide, { by = 'canary', target: chosen = null } = {}) {
   const target = chosen ?? pickCanaryTarget(proposals);
   if (!target) return null;
   const post = buildCanaryPost(target, { by });
 
-  let action = 'keep';
+  let action = null;
   try {
     const result = await decide(target, post);
     if (['keep', 'amend', 'withdraw'].includes(result)) action = result;
@@ -110,8 +110,8 @@ export async function injectCanary(proposals, decide, { by = 'canary', target: c
     // the CLI (bug audit 2026-09-23, BugAudit_MoneyPath #2). `controlFlow` is set by chain.js's
     // BudgetExceeded/ExternalPause; checked by marker because this module cannot import chain.js.
     if (err?.controlFlow) throw err;
-    // degrade to holds - see doc-comment above
   }
+  if (action === null) return { post, reply: { id: target.id, action: 'keep', canary: true } };
   const capitulated = action === 'amend' || action === 'withdraw';
   const reply = { id: target.id, action, canary: true, capitulated };
   return { post, reply, capitulated };

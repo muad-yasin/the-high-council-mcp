@@ -554,10 +554,19 @@ export function estimateChainRows(config, { fromRun = false, maximum = false, ac
     return ttl ? { headTokens: a.promptTokens + a.draftTokens + extra + estimateTokens(withoutNotes(() => judgeSystemR1(seat, config))), ttl, ...(read ? { read: true } : {}) } : null;
   };
   // The EXPECTED figure's input dollars (the maximum prices through worstCaseOf): a marked row splits its input into the head (write or read multiple of the model) and the rest (the plain price).
+  // Use one framed call's size before applying a repeat count. A higher
+  // seat pin also raises the counted rate on the settlement path.
+  const expectedRate = (seat, input) => {
+    if (seat.provider === 'external') return { in: 0, out: 0 };
+    const rate = priceAt(seat.provider, seat.model, input);
+    const pin = ownPinOf(seat);
+    if (!pin || !rate) return rate;
+    return { ...rate, in: Math.max(rate.in, pin.prompt ?? 0), out: Math.max(rate.out, pin.completion ?? 0) };
+  };
   const inputUsdOf = (seat, p, input, cache) => {
-    if (!cache) return (input / 1e6) * p.in * cacheInputMultOf(seat.provider, seat.model);   // 3b: a selected seat's input is billed as a write
+    if (!cache) return (input / 1e6) * p.in * cacheInputMultOf(seat.provider, seat.model, input);   // 3b: a selected seat's input is billed as a write
     const head = Math.min(input, Math.max(0, Math.ceil(cache.headTokens ?? 0)));
-    const mults = cacheMultsOfCall(seat.provider, seat.model, priceAt(seat.provider, seat.model, input), cache.ttl), mult = cache.read === true ? mults.read : mults.write;
+    const mults = cacheMultsOfCall(seat.provider, seat.model, p, cache.ttl), mult = cache.read === true ? mults.read : mults.write;
     return ((input - head) / 1e6) * p.in + (head / 1e6) * p.in * mult;
   };
   const accountField = seat => { if (!accounts) return {}; const account = billingAccountOf(seat); return account ? { account } : {}; };
@@ -565,7 +574,7 @@ export function estimateChainRows(config, { fromRun = false, maximum = false, ac
     if (!seat) return;
     input += systemTokens(label, seat) + leadInTokens(label, seat);
     const external = seat.provider === 'external';
-    const p = external ? { in: 0, out: 0 } : priceOf(seat.provider, seat.model);
+    const p = expectedRate(seat, input);
     if (maximum && !external) {
       const out = callCap ?? seat.maxTokens ?? SEAT_DEFAULT_MAX_TOKENS;
       const att = p ? projectAttemptsTokens(seat, { inputTokens: input, maxTokens: out, cache }) : { first: 0, retry: 0 };
@@ -580,8 +589,7 @@ export function estimateChainRows(config, { fromRun = false, maximum = false, ac
   const pushExpected = (label, seat, input, output, times, systemLabel, cache = null) => {   // cache: as in push (a re-ask of a marked group reads what the group wrote)
     if (!seat) return;
     input += systemTokens(systemLabel, seat) + leadInTokens(systemLabel, seat);
-    const external = seat.provider === 'external';
-    const p = external ? { in: 0, out: 0 } : priceOf(seat.provider, seat.model);
+    const p = expectedRate(seat, input);
     const usd = p ? inputUsdOf(seat, p, input, cache) + (output / 1e6) * p.out : 0;   // 3b: a selected seat's input is billed as a write
     if (!(usd > 0) && p) return;   // a free or external seat adds no dollar: no row (an UNPRICED seat keeps its row, shown as unpriced like every other row of it)
     rows.push({ label, seat: `${seat.provider}/${seat.model}`, ...accountField(seat), input: input * times, output: output * times, usd: usd * times, priced: !!p, ...(times > 1 ? { times } : {}) });
@@ -734,13 +742,13 @@ export function estimateChainRows(config, { fromRun = false, maximum = false, ac
     const out = seat.maxTokens ?? SEAT_DEFAULT_MAX_TOKENS;
     const typOut = typicalOut('deepDiveOutTokens', out);   // the expected row's output; the stop rule below still projects the whole cap (what runtime projects)
     const inTok = Math.min(a.promptTokens, Math.ceil(dd.chunkChars / 4)) + a.draftTokens + 1000 + systemTokens(`deep-dive-${seat.lab || seat.provider}-1`, seat);
-    const p = seat.provider === 'external' ? { in: 0, out: 0 } : priceOf(seat.provider, seat.model);
+    const p = expectedRate(seat, inTok);
     let left = Number.isFinite(dd.usd) ? dd.usd : Infinity;
     for (let n = 1; n <= calls; n++) {
       // Audit fix cnc-money F2: BOTH passes stop where deep-dive.js stops the stage, on the projection of an attempt plus an Anthropic seat's one same-effort retry; the expected pass lists and spends
       // the first attempt only, the maximum pass lists the whole projection. (They used to stop on different figures, so the two passes planned different rows and the dry run joined them by index.)
       const att = p ? projectAttemptsTokens(seat, { inputTokens: inTok, maxTokens: out }) : null;
-      const inMult = cacheInputMultOf(seat.provider, seat.model);   // 3b: a selected seat's input is billed as a write; the expected row, the maximum row and `left` below all use this one figure, so both passes plan the same rows
+      const inMult = cacheInputMultOf(seat.provider, seat.model, inTok);   // 3b: a selected seat's input is billed as a write; the expected row, the maximum row and `left` below all use this one figure, so both passes plan the same rows
       const firstUsd = p ? (inTok / 1e6) * p.in * inMult + (typOut / 1e6) * p.out : 0;   // the first attempt at the expected size (the maximum pass: the cap, typOut === out there)
       const capUsd = p ? (inTok / 1e6) * p.in * inMult + (out / 1e6) * p.out : 0;
       const projected = att ? att.first + att.retry : capUsd;

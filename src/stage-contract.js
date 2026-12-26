@@ -13,6 +13,7 @@
 
 import { ARGUED_SECTIONS } from './argued.js';
 import { askedForSentence } from './answered-by.js';
+import { candidateRun } from './run-revision.js';
 
 // Canonical stage kinds. chain.js emits per-lab/per-round labels
 // (`propose-glm`, `panel-2-mistral`, `revise-3`, ...); STAGE_KIND_PATTERNS
@@ -294,7 +295,13 @@ export function buildStageContract(config, stageKind) {
  * 0.8.4 unit 5 (CHANGED ACCEPTED): `stageInstructions` is the one text inlined, the stage's own system text in its own part outside CONTEXT REFERENCES (see src/stage-instructions.js);
  * null (every call until the release wording is recorded) leaves the bundle byte-identical.
  */
-export function renderStagePromptBundle({ contract, taskText, chainName, label, run, references, answerFile = null, askedFor = null, stageInstructions = null }) {
+export function renderStagePromptBundle({ contract, taskText, chainName, label, run, references, answerFile = null, askedFor = null, stageInstructions = null, runRevision, returnRoute }) {
+  const specific = candidateRun(runRevision);
+  if (specific && !returnRoute?.trim()) throw new Error('Missing return route');
+  const reply = specific ? returnRoute : `When you hand your deliverable back, add one line of your own outside it: the model you are, so the driving session can pass it as answered_model. Write your deliverable per return_instructions above. Give it back to the driving
+session, which will call submit_stage(${JSON.stringify(run)}, ${JSON.stringify(label)}, <your deliverable text>).${answerFile ? `
+If you write the answer file yourself instead, write ${answerFile}.partial and rename it to
+${answerFile} only when it is complete: the run resumes as soon as that name exists.` : ''}`;
   return `# STAGE CONTRACT
 stage_id: ${contract.stage_id}
 role: ${contract.role}
@@ -324,10 +331,7 @@ yet built). If the task's acceptance criteria seem to conflict with this stage's
 required_sections above, say so in your deliverable rather than silently picking one.
 
 # RETURN
-${askedForSentence(askedFor)}When you hand your deliverable back, add one line of your own outside it: the model you are, so the driving session can pass it as answered_model. Write your deliverable per return_instructions above. Give it back to the driving
-session, which will call submit_stage(${JSON.stringify(run)}, ${JSON.stringify(label)}, <your deliverable text>).${answerFile ? `
-If you write the answer file yourself instead, write ${answerFile}.partial and rename it to
-${answerFile} only when it is complete: the run resumes as soon as that name exists.` : ''}
+${askedForSentence(askedFor)}${reply}
 `;
 }
 

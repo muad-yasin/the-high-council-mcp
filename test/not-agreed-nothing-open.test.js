@@ -13,7 +13,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runChain, setPromptSpy, setCache, setPauseCheck, setPauseFinishCheck, setOutboundScan } from '../src/chain.js';
+import { runChain, setPromptSpy, setCache, setPauseCheck, setPauseFinishCheck, setOutboundScan, setSpendFinish, setNoMoneySitting, setJudgeReplayOnly } from '../src/chain.js';
 import { setHeldForTest } from '../src/held-roles.js';
 import { reportJsonShape, renderBoardMd, renderEscalationsBoard } from '../src/report-shape.js';
 import { finishedRunState } from '../src/run-status.js';
@@ -260,6 +260,34 @@ async function atOnceRun(overrides, cut) {
   assert.equal(r.result.finalRead.reason, 'finished_at_once', 'premise: the final read was not made');
   return r.result.finalRead;
 }
+for (const mode of ['budget','pause']) {
+  for (const split of [true,false]) {
+    test(`a ${mode} finish with no new judge calls retains coverage-only evidence (split ${split})`, async t => {
+      t.after(() => { setJudgeReplayOnly(false); setSpendFinish(null); setNoMoneySitting(false); });
+      setHeldForTest(SORTING);
+      if (mode === 'budget') {
+        setSpendFinish({ capName: null, atOnce: true });
+        setNoMoneySitting(true);
+      } else {
+        setJudgeReplayOnly(true);
+        setOutboundScan({ finish: true, atOnce: true });
+      }
+      const { result } = await scenario({ critics: L3,
+        cutLabels: ['revise-2', 'final-read-lc', 'final-read-ld'],
+        overrides: { 'panel-1-la': L2_MET, 'panel-1-lc': lcFails([LC_NEW]),
+          'panel-2-lc': split ? lcFails([LC_AGAIN], [...LC_SORT, NEW_DEFECT]) : lcFails([LC_AGAIN, Z1], LC_SORT),
+          'panel-2-ld': split ? metWith([{ id: idLC, sort: 'may_leave', reason: 'Minor for the build.' }]) : lcFails([Z2], LC_SORT) } });
+      assert.equal(result.stop.kind, mode === 'budget' ? 'budget_stop' : 'secret_pause');
+      const fr = result.finalRead;
+      assert.equal(fr.ran, false);
+      assert.equal(fr.reason, 'finished_at_once');
+      assert.deepEqual((fr.reused ?? []).map(s => s.lab), split ? ['lc'] : []);
+      assert.equal(fr.coverage_only, true);
+      assert.doesNotMatch(finalReadNotReadWords(fr), /only part of|did not read the final plan\./);
+    });
+  }
+}
+
 test('NAN-14 (entry 46, shape 1): both top-layer seats read this text and each owes a coverage read (a sibling\'s objection of the same pass): the record says coverage_only, `reused` is empty, and the words do not say the layer "did not read the final plan"', async () => {
   const fr = await atOnceRun({ 'panel-2-lc': lcFails([LC_AGAIN, Z1], LC_SORT), 'panel-2-ld': lcFails([Z2], LC_SORT) }, 'revise-2');
   assert.equal(fr.reused, undefined, 'premise: no seat sits in `reused`');

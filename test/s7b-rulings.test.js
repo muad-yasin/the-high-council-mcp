@@ -2,6 +2,8 @@
 // Rows RC-1 (an overrule of a rated-3 same-pass objection closes it), RC-2 (a reply with no rulings array leaves it), RC-3 (a sustain adopts it and holds nothing), RC-4 (a ruled id is not open dissent when the run ends).
 // The same fixture and held map as test/s7b-prompt.test.js. Every layer-1 reply declares relation "new" (relationRule is injected), and every row first asserts the prompt's ref equals the precomputed id, so a mismatch fails loudly and is never a silent "no ruling".
 // NOT DRIVEN here (named): R9 (a ruled id with a full stall window is not passed up in the pass it was ruled on: needs a multi-pass fixture where layer 1's swept id stands across the window while another layer objects); the NEXT pass's #r2 for a re-raise (a two-pass fixture). A stated pass carrying rulings and an unheard layer-2 seat blocking an overrule are driven in test/s7b-gaps.test.js (G-4, G-3).
+import './helpers/approved-session.js';
+import { CANDIDATE_RUN } from '../src/run-revision.js';
 import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import * as HB from './held-prompts/held-084-b.js';
@@ -63,4 +65,17 @@ test('RC-4 (RS-17): a run that ends not agreed after the ruling does not list th
   assert.equal(ruled.result.dispute.open_objections.some(o => o.lab === 'la' && o.criterion === CRITERION), false, 'layer 1\'s overruled objection is not');
   const control = await run(sign(undefined), extra);
   assert.ok(control.result.dispute?.open_objections?.some(o => o.lab === 'la' && o.criterion === CRITERION), 'without the ruling it is open dissent (the control that proves this row can fail)');
+});
+
+test('a first formal sustain at three keeps the original issue without blocking sign-off', async () => {
+  const { result, served, prompts } = await run(sign([{ id: ID, ruling: 'sustain' }]), {
+    runExtra: { runRevision: CANDIDATE_RUN },
+  });
+  const [issue] = result.severityRun.sustains;
+  assert.deepEqual([issue.seat, issue.id, issue.severity, issue.hold, issue.holding], ['la', ID, 3, false, false]);
+  assert.deepEqual(issue.rulings.map(r => [r.seat, r.layer, r.pass]), [['lb', 2, 1]]);
+  assert.equal(served.some(k => k.startsWith('revise-')), false);
+  assert.ok(prompts.has('panel-1-lc'));
+  assert.equal(prompts.get('panel-1-lc').user.includes('it is now '), false);
+  assert.equal(result.passed, true);
 });

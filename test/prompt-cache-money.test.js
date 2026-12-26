@@ -242,10 +242,26 @@ test('the dry run: with the order live the exchange rows of a marked direct Anth
   assert.equal(exchangeCallCarriesHead({ ttl: '1h', k: 2, rounds: 2 }), false, 'a two-round exchange has nothing to read, so nothing is marked');
 });
 
-test('SWITCH-OFF PIN: with no marker (prompt_cache off, or an unmarked call with it on) costOf, readUsage, worstCaseOf, projectAttempts and expectedCallUsd return exactly what the tree before the money commit returned (28 cases captured from d4bffc45)', () => {
+test('SWITCH-OFF PIN: with no marker (prompt_cache off, or an unmarked call with it on) costOf, readUsage, worstCaseOf, projectAttempts and expectedCallUsd retain the 28 d4bffc45 results adjusted only for the dated Sonnet price change', () => {
   const fixture = JSON.parse(readFileSync(new URL('./fixtures/cost-switch-off-d4bffc45.json', import.meta.url), 'utf8'));
   assert.equal(fixture.length, cases.length);
   const now = cases.map(c => ({ name: c.name, value: c.run(COST) }));
+  // CHANGED ACCEPTED. Preserve all 28 exact comparisons and the original
+  // fixture. af72edb4 reduced routed Sonnet from 2.2/11 to 2/10. Check
+  // both sets of constants and allow no change on other calls or shapes.
+  const sonnet = 'openrouter/anthropic/claude-sonnet-5.5';
+  const move = [
+    [6, { usd: 0.0044, priced: true }, { usd: 0.004, priced: true }],
+    [7, { usd: 0.35839319999999997, priced: true }, { usd: 0.325812, priced: true }],
+    [14, { usd: 0.30800000000000005, priced: true }, { usd: 0.28, priced: true }],
+    [18, { first: 0.25465000000000004, retry: 0 }, { first: 0.23149999999999998, retry: 0 }],
+    [22, 0.19965000000000002, 0.1815],
+  ];
+  for (const [i, old, updated] of move) {
+    assert.ok(fixture[i].name.includes(sonnet));
+    assert.deepEqual(fixture[i].value, old);
+    fixture[i] = { ...fixture[i], value: updated };
+  }
   assert.deepEqual(JSON.parse(JSON.stringify(now)), fixture);
   // an unmarked call under the switch is the same call: no cache argument, no cacheAsked
   assert.deepEqual(worstCaseOf('anthropic', 'claude-sonnet-5', { promptChars: 400000, maxTokens: 4000, cache: null }), worstCaseOf('anthropic', 'claude-sonnet-5', { promptChars: 400000, maxTokens: 4000 }));

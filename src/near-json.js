@@ -12,9 +12,14 @@
 // The pause is a MARKER FILE, `<label>.repair.json`, at the top level while the repair is pending: which original it is held to, the prompt hash and the inputs fingerprint, the kind, and the last refusal. It is written BEFORE
 // the move, so a crash between the two leaves a marker with the reply still in place, and the next read finishes the move (finishMove) instead of calling the model. When a repair is taken, the marker (marked accepted) and
 // the NEEDS file move into originals/ too, so the top level is an ordinary stage again; the accepted marker is also how a resume knows the stage was repaired and must never pause a second time (acceptedRepairOf).
-import { existsSync, readFileSync, readdirSync, writeFileSync, renameSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { archiveOnce, linkedCopy, syncDirectory, writeComplete } from './atomic-publication.js';
+import { originalName } from './submission-record.js';
+import { openSync, closeSync, existsSync, lstatSync, readFileSync, readdirSync, renameSync, mkdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { SUPERSEDED_DIR, nextSupersededN } from './superseded-n.js';
+import { criterionIndexOf, rowCriterionIndex } from './criteria-ledger.js';
+import { hasDuplicateKeys } from './json-keys.js';
 
 /** Where a repaired stage's original reply is kept, inside the run folder (3 Nov 2026). Only this module reads it. */
 export const ORIGINALS_DIR = 'originals';
@@ -53,7 +58,7 @@ export function repairAcceptance(original, repaired) {
  *  Exported for the MCP repair tool (src/repair-reply.js), which builds a table repair from it, so the tool and this check read the reply the same way. */
 export function objectOf(text) {
   for (const c of [String(text ?? '').trim(), (() => { const s = String(text ?? ''); const a = s.indexOf('{'); const b = s.lastIndexOf('}'); return a >= 0 && b > a ? s.slice(a, b + 1) : ''; })()]) {
-    try { const v = JSON.parse(c); if (v && typeof v === 'object' && !Array.isArray(v)) return v; } catch { /* the next shape */ }
+    try { const v = JSON.parse(c); if (hasDuplicateKeys(c)) return null; if (v && typeof v === 'object' && !Array.isArray(v)) return v; } catch { /* the next shape */ }
   }
   return null;
 }
@@ -79,6 +84,7 @@ export function tableRowsAcceptance(original, repaired, criteria, flagged) {
   const rowsA = Array.isArray(a.criteria) ? a.criteria : null;
   const rowsB = Array.isArray(b.criteria) ? b.criteria : null;
   if (!rowsA || !rowsB || rowsA.length !== rowsB.length) return { ok: false, why: 'the repair must keep the table\'s rows, their number and their order' };
+  const bound = rowCriterionIndex(a, list);
   const changed = [];
   for (const [k, ra] of rowsA.entries()) {
     const rb = rowsB[k];
@@ -86,6 +92,11 @@ export function tableRowsAcceptance(original, repaired, criteria, flagged) {
     if (ra?.criterion === rb?.criterion) continue;
     if (!named.includes(k + 1)) return { ok: false, why: `row ${k + 1}'s criterion text may not change: this pause names only ${named.length === 1 ? `row ${named[0]}` : `rows ${named.join(', ')}`}, where the row's words did not fit the criterion at that position` };
     if (typeof list[k] !== 'string' || rb?.criterion !== list[k]) return { ok: false, why: `row ${k + 1}'s criterion text must be criterion ${k + 1}'s exact text, or left as the judge wrote it` };
+    const identifies = criterionIndexOf(ra?.criterion, list);
+    if (identifies !== k || bound.get(ra) !== k) {
+      // A-DRAFT. Leaving the original unchanged is always available.
+      return { ok: false, why: `row ${k + 1} names a different requirement. Leave the judge's words unchanged` };
+    }
     changed.push(k + 1);
   }
   if (canonical({ ...a, criteria: null }) !== canonical({ ...b, criteria: null })) return { ok: false, why: 'the repair changed something outside the table\'s criterion texts' };
@@ -163,7 +174,7 @@ export function acceptanceFor(marker, original, repaired) {
 }
 
 const markerPath = (runDir, label) => join(runDir, `${label}.repair.json`);
-const insideRunFolder = p => typeof p === 'string' && p !== '' && !p.startsWith('/') && !p.split('/').includes('..');
+
 const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** The pause number of a marker: the `<n>` of `originals/<label>.<n>.md`. */
 const pauseNumberOf = marker => Number(/\.(\d+)\.md$/.exec(marker?.repairOf ?? '')?.[1]) || null;
@@ -188,34 +199,50 @@ export function repairMarkerOf(runDir, label) {
   if (!existsSync(file)) return null;
   try {
     const m = JSON.parse(readFileSync(file, 'utf8'));
-    if (!insideRunFolder(m?.repairOf)) return null;
-    return { repairOf: m.repairOf, promptHash: typeof m.promptHash === 'string' ? m.promptHash : null, inputsFingerprint: typeof m.inputsFingerprint === 'string' ? m.inputsFingerprint : null, kind: typeof m.kind === 'string' ? m.kind : 'near_json', refusal: typeof m.refusal === 'string' ? m.refusal : null, accepted: m.accepted === true, ...(m.declined === true ? { declined: true } : {}), ...(Array.isArray(m.criteria) && m.criteria.every(c => typeof c === 'string') ? { criteria: m.criteria } : {}), ...(Array.isArray(m.rows) ? { rows: m.rows.filter(n => Number.isInteger(n)) } : {}), ...slipFieldsOf(m) };
+    if (!originalName(label, m)) return null;
+    return { repairOf: m.repairOf, promptHash: typeof m.promptHash === 'string' ? m.promptHash : null, inputsFingerprint: typeof m.inputsFingerprint === 'string' ? m.inputsFingerprint : null, kind: typeof m.kind === 'string' ? m.kind : 'near_json', refusal: typeof m.refusal === 'string' ? m.refusal : null, accepted: m.accepted === true, ...(m.declined === true ? { declined: true } : {}), ...(Array.isArray(m.criteria) && m.criteria.every(c => typeof c === 'string') ? { criteria: m.criteria } : {}), ...(Array.isArray(m.rows) ? { rows: m.rows.filter(n => Number.isInteger(n)) } : {}), ...(Object.hasOwn(m, 'submissionSha256') ? { submissionSha256: m.submissionSha256 } : {}), ...slipFieldsOf(m) };
   } catch { return null; }
 }
 
 /** The original reply of a repair pause, read from the file the marker names in originals/; null when it cannot be read (the check then refuses everything, never accepts blind). */
 export function originalOf(runDir, marker) {
-  try { return readFileSync(join(runDir, marker.repairOf), 'utf8'); } catch { return null; }
+  try {
+    if (!lstatSync(join(runDir, ORIGINALS_DIR)).isDirectory() || !lstatSync(join(runDir, marker.repairOf)).isFile()) return null;
+    return readFileSync(join(runDir, marker.repairOf), 'utf8');
+  } catch { return null; }
 }
 
 function writeAtomic(path, data) {
-  const tmp = `${path}.tmp-${process.pid}`;
-  writeFileSync(tmp, data);
+  const tmp = path + '.tmp-' + randomUUID();
+  const fd = openSync(tmp, 'wx', 0o600);
+  try { writeComplete(fd, data); } finally { closeSync(fd); }
   renameSync(tmp, path);
+  syncDirectory(dirname(path));
 }
-const markerJson = m => JSON.stringify({ repairOf: m.repairOf, promptHash: m.promptHash, inputsFingerprint: m.inputsFingerprint, kind: m.kind ?? 'near_json', ...(m.refusal ? { refusal: m.refusal } : {}), ...(m.accepted ? { accepted: true } : {}), ...(m.declined ? { declined: true } : {}), ...(m.criteria ? { criteria: m.criteria } : {}), ...(m.rows ? { rows: m.rows } : {}), ...(m.slips ? { slips: m.slips } : {}), ...(m.shown ? { shown: m.shown } : {}) });
+const markerJson = m => JSON.stringify({ repairOf: m.repairOf, promptHash: m.promptHash, inputsFingerprint: m.inputsFingerprint, kind: m.kind ?? 'near_json', ...(m.refusal ? { refusal: m.refusal } : {}), ...(m.accepted ? { accepted: true } : {}), ...(m.declined ? { declined: true } : {}), ...(m.criteria ? { criteria: m.criteria } : {}), ...(m.rows ? { rows: m.rows } : {}), ...(m.slips ? { slips: m.slips } : {}), ...(m.shown ? { shown: m.shown } : {}), ...(Object.hasOwn(m, 'submissionSha256') ? { submissionSha256: m.submissionSha256 } : {}) });
 const writeMarker = (runDir, label, m) => writeAtomic(markerPath(runDir, label), markerJson(m));
+
+// Bind the decision without touching the original payment. A stop here
+// admits only the exact same explicit repair_reply, never a new choice.
+export function bindRepairDecision(dir, label, marker, submissionSha256) {
+  if (marker.accepted || Object.hasOwn(marker, 'submissionSha256')
+      || markerJson(marker) !== readFileSync(markerPath(dir, label), 'utf8')) {
+    throw new Error('The saved repair request changed. Keep the original files.');
+  }
+  writeMarker(dir, label, { ...marker, submissionSha256 });
+}
 
 /**
  * Finishes a move that a crash cut short: the marker names `originals/<label>.<n>.md` and that file is not there, so the paid reply's text is still live at `<label>.md`. It moves to the name the marker gives. Only the
  * text moves: the usage record stays at its label. Nothing is called, nothing is deleted. Returns true when it moved something.
  */
 export function finishMove(runDir, label, marker = repairMarkerOf(runDir, label)) {
-  if (!marker || marker.accepted || existsSync(join(runDir, marker.repairOf))) return false;
+  if (!marker || marker.accepted || !originalName(label, marker)) return false;
   const from = join(runDir, `${label}.md`);
-  if (!existsSync(from)) return false;
+  const dest = join(runDir, marker.repairOf);
+  if (!existsSync(from) || (existsSync(dest) && !linkedCopy(from, dest))) return false;
   mkdirSync(join(runDir, ORIGINALS_DIR), { recursive: true });
-  renameSync(from, join(runDir, marker.repairOf));
+  archiveOnce(from, dest);
   return true;
 }
 
@@ -231,7 +258,7 @@ export function setAsideOriginal({ runDir, label, promptHash, fingerprint, refus
     const keptAs = `${ORIGINALS_DIR}/${label}.${nextOriginalN(runDir, label)}.md`;
     const marker = { repairOf: keptAs, promptHash, inputsFingerprint: fingerprint, kind, refusal, ...(kind === 'table_rows' && Array.isArray(criteria) ? { criteria, rows: Array.isArray(rows) ? rows : [] } : {}), ...(kind === 'id_slip' ? { slips: Array.isArray(slips) ? slips : [], shown: Array.isArray(shown) ? shown : [] } : {}) };
     writeMarker(runDir, label, marker);   // FIRST: from here a resume pauses again whatever state the move is in
-    finishMove(runDir, label, marker);
+    if (!finishMove(runDir, label, marker)) throw new Error('Cannot set the original aside. Keep the saved reply and check the originals folder.');
     return { keptAs };
   }
   finishMove(runDir, label, earlier);
@@ -242,7 +269,7 @@ export function setAsideOriginal({ runDir, label, promptHash, fingerprint, refus
     mkdirSync(dir, { recursive: true });
     let k = 1;
     while (existsSync(join(dir, `${label}.${n}.refused-${k}.md`))) k++;
-    renameSync(live, join(dir, `${label}.${n}.refused-${k}.md`));
+    archiveOnce(live, join(dir, `${label}.${n}.refused-${k}.md`));
   }
   writeMarker(runDir, label, { ...earlier, promptHash: promptHash ?? earlier.promptHash, inputsFingerprint: fingerprint ?? earlier.inputsFingerprint, refusal: refusal ?? earlier.refusal });
   return { keptAs: earlier.repairOf };
@@ -259,13 +286,13 @@ export function acceptRepair(runDir, label, marker = repairMarkerOf(runDir, labe
   const dir = join(runDir, ORIGINALS_DIR);
   mkdirSync(dir, { recursive: true });
   const needs = join(runDir, `NEEDS-${label}.md`);
-  if (existsSync(needs) && !existsSync(join(dir, `${label}.${n}.needs.md`))) renameSync(needs, join(dir, `${label}.${n}.needs.md`));
-  renameSync(markerPath(runDir, label), join(dir, `${label}.${n}.repair.json`));
+  if (existsSync(needs)) archiveOnce(needs, join(dir, `${label}.${n}.needs.md`));
+  archiveOnce(markerPath(runDir, label), join(dir, `${label}.${n}.repair.json`));
   return true;
 }
 
 /** The newest accepted repair of `label` in originals/: { promptHash, declined } or null. A stage with one for the prompt asked now was repaired and is read as it is: it never pauses a second time. */
-export function acceptedRepairOf(runDir, label) {
+function latestRepair(runDir, label) {
   let names = [];
   try { names = readdirSync(join(runDir, ORIGINALS_DIR)); } catch { return null; }
   const re = new RegExp(`^${escapeRe(label)}\\.(\\d+)\\.repair\\.json$`);
@@ -273,8 +300,32 @@ export function acceptedRepairOf(runDir, label) {
   if (!newest) return null;
   try {
     const m = JSON.parse(readFileSync(join(runDir, ORIGINALS_DIR, newest[1]), 'utf8'));
-    return m?.accepted === true ? { promptHash: typeof m.promptHash === 'string' ? m.promptHash : null, ...(m.declined === true ? { declined: true } : {}) } : null;
+    return m?.accepted === true ? { ...m, number: newest[0] } : null;
   } catch { return null; }
+}
+
+export function acceptedRepairOf(runDir, label) {
+  const m = latestRepair(runDir, label);
+  return m ? { promptHash: typeof m.promptHash === 'string' ? m.promptHash : null, ...(m.declined === true ? { declined: true } : {}) } : null;
+}
+
+// An older version could turn an unbound row into an approval by replacing
+// its text at the same position. Preserve both records, never use that
+// substitution as evidence on a future read, and never initiate a new send.
+export function checkTableHistory(runDir, label, promptHash, text) {
+  const saved = latestRepair(runDir, label);
+  if (!saved || saved.kind !== 'table_rows' || (promptHash && saved.promptHash && saved.promptHash !== promptHash)) return;
+  let original;
+  try {
+    if (saved.repairOf === ORIGINALS_DIR + '/' + label + '.' + saved.number + '.md'
+        && lstatSync(join(runDir, ORIGINALS_DIR)).isDirectory()
+        && lstatSync(join(runDir, saved.repairOf)).isFile()) original = originalOf(runDir, saved);
+  } catch { /* a missing original cannot confer agreement */ }
+  if (typeof original !== 'string' || !tableRowsAcceptance(original, text, saved.criteria, saved.rows).ok) {
+    // A-DRAFT
+    throw Object.assign(new Error(`The original review for "${label}" cannot support the saved table repair. Both records have been kept.`),
+      { controlFlow: true, code: 'UNBOUND_TABLE_REPAIR' });
+  }
 }
 
 /**

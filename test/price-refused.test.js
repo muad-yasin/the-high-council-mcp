@@ -3,6 +3,7 @@
 // (start, the typed limit, --resume, --skip-seat). What is pinned: detection and fail-closed (any 404 on a pinned call stops, only the probe's wording earns a recommendation), exit 24 and the stop files, the words a person reads,
 // the skip choice (recorded, persistent, refused where the stage cannot do without the seat), and a source scan of the 14 catch sites around provider calls in src/chain.js (C&C C2).
 import test from 'node:test';
+import { checkedStop } from './helpers/partial-stop-schema.js';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -84,7 +85,8 @@ test('PR-1: a 404 on a PINNED OpenRouter call is thrown as PriceRefused (control
       const lines = [];
       await assert.rejects(runSingleStage(seat, { system: 's', user: 'u', label: 'probe-1', log: l => lines.push(l) }), e => {
         assert.ok(e instanceof PriceRefused && e.controlFlow === true && e.recognised === true && e.status === 404);
-        assert.equal(e.seat, `openrouter/${MODEL}`); assert.deepEqual(e.pin, { prompt: 0.4, completion: 1.6 }); assert.equal(e.row.in, 0.4);
+        // The small request uses the base tier from 61c5afbf, below the 256,000-token step.
+        assert.equal(e.seat, `openrouter/${MODEL}`); assert.deepEqual(e.pin, { prompt: 0.32, completion: 1.28 }); assert.equal(e.row.in, 0.32); assert.equal(e.row.out, 1.28);
         assert.match(e.said, /No endpoints found that satisfy the max price/); return true;
       });
       // the term (Muad 20 Okt 2026): the run log says "price limit", never "pin" (term sweep, 23 Okt 2026)
@@ -148,7 +150,7 @@ test('PR-5 (real verbs): a refused JUDGE stops the run at exit 24 and recommends
     assert.ok(existsSync(join(rd, 'STOPPED-price_refused.json')) && !existsSync(join(rd, 'report.json')) && !existsSync(join(rd, 'deliverable.md')), 'a stop, not a finished run');
     const marker = readStoppedMarker(rd); assert.equal(marker.stoppedBy, 'price_refused'); assert.equal(marker.data.resumeAfterStop, true); assert.equal(deriveRunStatus(rd, {}), 'awaiting_choice');
     const res = runResumability(rd, {}); assert.deepEqual([res.resumable, res.needs, res.stoppedBy], [true, 'fix_cause', 'price_refused'], 'resumable, but the cause is fixed first (not the round stop\'s \'nothing\')'); assert.match(res.stoppedAt.reason, /pricing\.user\.json/);
-    const stop = JSON.parse(readFileSync(join(rd, 'report-partial.json'), 'utf8')).stop;
+    const stop = checkedStop(JSON.parse(readFileSync(join(rd, 'report-partial.json'), 'utf8')), 'price_refused');
     assert.equal(stop.kind, 'price_refused'); assert.deepEqual(stop.seatKeys, [`orx/openrouter/${MODEL}`]); assert.equal(stop.skippable, false); assert.match(stop.noSkip, /every judge is heard/); assert.equal(stop.recognised, true);
     for (const piece of ['Recommended: if you accept the higher price, raise it', 'a panel agrees only when every judge is heard', 'pricing.user.json', 'OpenRouter said']) assert.ok(first.out.includes(piece), `${piece}\n${first.out}`);
     assert.ok(!first.out.includes('Or skip'), 'no skip is offered for a judge');
@@ -168,7 +170,7 @@ test('PR-6 (real verbs): a refused BUILDER cannot be skipped: exit 24 says so, -
     const dir = workspace(chainWith('refuse-builder', { builder: orSeat(s.url) })); const run = spawnCli(dir);
     const first = await startTyped(run, startArgs('refuse-builder'), runDirOf(dir));
     assert.equal(first.code, EXIT_PRICE_REFUSED, first.out);
-    const stop = JSON.parse(readFileSync(join(runDirOf(dir), 'report-partial.json'), 'utf8')).stop;
+    const stop = checkedStop(JSON.parse(readFileSync(join(runDirOf(dir), 'report-partial.json'), 'utf8')), 'price_refused');
     assert.equal(stop.skippable, false);
     assert.ok(first.out.includes('Recommended: if you accept the higher price, raise it') && first.out.includes('cannot be skipped') && !first.out.includes('Or skip the seat'));
     const before = s.hits.length;
@@ -258,7 +260,7 @@ test('PR-11 (real verbs): two judges of one parallel stage refused at once: ONE 
     const dir = workspace(base); const run = spawnCli(dir);
     const first = await startTyped(run, startArgs('refuse-two'), runDirOf(dir));
     assert.equal(first.code, EXIT_PRICE_REFUSED, first.out);
-    const stop = JSON.parse(readFileSync(join(runDirOf(dir), 'report-partial.json'), 'utf8')).stop;
+    const stop = checkedStop(JSON.parse(readFileSync(join(runDirOf(dir), 'report-partial.json'), 'utf8')), 'price_refused');
     assert.deepEqual([...stop.seatKeys].sort(), [`orx/openrouter/${MODEL}`, `ory/openrouter/${MODEL}`]);
     assert.ok(first.out.includes('2 seats were refused') && first.out.includes('Recommended: if you accept the higher price, raise it in a pricing.user.json row for each'), first.out);
     assert.equal(s.hits.length, 2, 'both judges were asked once, in parallel, and both are named');
@@ -272,7 +274,7 @@ test('PR-12 (real verbs): a refused DEBATE seat recommends the skip; --skip-seat
     const first = await startTyped(run, startArgs('refuse-debater'), runDirOf(dir));
     assert.equal(first.code, EXIT_PRICE_REFUSED, first.out);
     const rd = runDirOf(dir);
-    const stop = JSON.parse(readFileSync(join(rd, 'report-partial.json'), 'utf8')).stop;
+    const stop = checkedStop(JSON.parse(readFileSync(join(rd, 'report-partial.json'), 'utf8')), 'price_refused');
     assert.equal(stop.label, 'debate-orx'); assert.equal(stop.skippable, true); assert.deepEqual(stop.seatKeys, [`orx/openrouter/${MODEL}`]); assert.equal(stop.voices, 2);
     assert.ok(first.out.includes('Recommended: skip this seat') && first.out.includes('the other 2 seats of the group stay') && first.out.includes('--skip-seat'), first.out);
     const hits = s.hits.length; assert.equal(hits, 2, 'one proposal served, one debate call refused');
@@ -358,7 +360,7 @@ test('PR-15 (real verbs, CR-1B-002): a seat refused at the REPLY round and skipp
     const first = await startTyped(run, startArgs('refuse-replier'), runDirOf(dir));
     assert.equal(first.code, EXIT_PRICE_REFUSED, first.out);
     const rd = runDirOf(dir);
-    const stop = JSON.parse(readFileSync(join(rd, 'report-partial.json'), 'utf8')).stop;
+    const stop = checkedStop(JSON.parse(readFileSync(join(rd, 'report-partial.json'), 'utf8')), 'price_refused');
     assert.equal(stop.label, 'reply-orx'); assert.deepEqual(stop.labels, ['reply-orx']); assert.equal(stop.skippable, true);
     const hits = s.hits.length; assert.equal(hits, 3, 'proposal and debate post served, the reply refused');
     assert.ok(existsSync(join(rd, 'debate-orx.md')), 'the debate post was paid for and is on disk');

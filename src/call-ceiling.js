@@ -29,6 +29,20 @@ export const FINAL_READS_PER_RUN = 2;
 /** Calls of one exchange (Q4(e)): a round costs its K posts and, when at least two judges raise, one reply from each raiser (K + A); with one raiser the round costs K (K - 1 posters and the one reply); a round of only support or no-view posts costs its K posts and no reply (A = 0). `aPerRound` = the raisers of each round. */
 export const exchangeCallsOf = (K, aPerRound) => aPerRound.reduce((t, A) => t + (A >= 2 ? K + A : K), 0);
 
+// Candidate-only overlay. The ordinary chain retains its own return roster.
+// The controlled graph can include review, so adding both would double-count.
+export function routeCeilingOf(engineering, quote, explicit = null) {
+  // A ladder has no fixed upper count of overseer rounds. It still has
+  // a definite roster and a maximum for one authorised decision return.
+  const proposers = engineering?.inputs.P ?? explicit;
+  return {
+    fingerprint: quote.route, turns: quote.rows.length, attempts: quote.calls,
+    engineering: engineering?.maximum ?? null, returns: engineering?.terms.Pn ?? null,
+    proposers, perDecision: proposers === null ? null : proposerReturnCalls(proposers, 2),
+    fundedReturns: quote.rows.filter(r => r.branches.some(c => /^return-(alt|post|answer)-/.test(c.label))).length,
+  };
+}
+
 const F3 = UNHEARD_PASSES_BEFORE_STOP + REASKS_NO_REVISE + 1;   // 0.8.4: a silent seat costs no repeated pass before the stop (its solo ask replaces them) EXCEPT the lone-heard pass of layer 1 (one judge heard and objecting, its peer silent), which keeps its two re-ask passes (the owner, 10 Nov 2026): the worst case still counts them
 const IN_PASS_ASKS_PER_SEAT = IN_PASS_REASKS_PER_SEAT + SOLO_ASKS_PER_SEAT;   // the in-pass re-asks and the solo ask, all at the re-ask price
 

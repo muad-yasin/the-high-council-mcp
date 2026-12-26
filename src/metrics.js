@@ -35,7 +35,7 @@
 // text, debate text or HANDOFF prose beyond the tool names it lists.
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { runFolderKind } from './run-files.js';
+import { ordinaryHistory, runFolderKind } from './run-files.js';
 import { join } from 'node:path';
 import { runIdToDate } from './spend.js';
 import { withoutCanary } from './canary.js';
@@ -320,7 +320,7 @@ export function metricsReport(runsDir, { days = 30, now = Date.now() } = {}) {
     if (when.getTime() < cutoff) continue;
     const dir = join(runsDir, id);
     if (kind === 'missing') { unreadable += 1; continue; }
-    if (kind !== 'folder') continue;
+    if (kind !== 'folder' || !ordinaryHistory(dir)) continue;
 
     const report = readJson(join(dir, 'report.json'));
     if (report?.advise) { adviceRunsSkipped += 1; continue; }

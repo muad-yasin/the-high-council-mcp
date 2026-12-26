@@ -7,10 +7,11 @@
 //   zeroRetentionStops(seats, { table }) -> { stops: [{ model, why, count, pin? }], covered, notCovered }: `seats` is the roster AS IT IS SENT (after the route: a Claude seat that goes through OpenRouter is an OpenRouter seat here). covered = the OpenRouter seats
 //     (the setting reaches them); notCovered = the seats called straight to a lab (mock, external and ollama seats are neither: nothing is sent to a hosted lab). A stop is an OpenRouter seat the setting cannot serve, one per model (and pin), with the number of seats:
 //     why 'not_listed' (the model is not in the table: OpenRouter's list has no endpoint for it), 'none_used' (it is in the table but none of its hosts is one this setting uses), 'own_only' (the seat's own provider.only names none of the hosts the setting uses),
+//     'all_ignored' (the host block and the seat's own exclusions leave none),
 //     'none_under_pin' (every host the setting uses charges more than the seat's price limit, `pin`, USD per million tokens: named at the start, so no call is refused mid-run). Each reason is true whichever way it is reached.
 //   zdrAllowedHosts(model, { table, own }) -> the endpoint slugs a call may be sent to when the setting is on (the `only` list of the request), [] when none; `own` is the seat's own provider.only: when it has one, only the hosts it names (a slug or a prefix of one) stay.
 import { readFileSync, existsSync } from 'node:fs';
-import { basePinOf } from './price-pin.js';
+import { basePinOf, validOnly, hostIgnored } from './price-pin.js';
 import { narrowTable, tableShapeProblem } from './zdr-table.js';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -59,6 +60,7 @@ const underPin = (host, pin) => !pin || (host.in !== null && host.out !== null &
 const named = (tag, own) => own.some(e => typeof e === 'string' && (tag === e || tag.startsWith(e + '/')));
 
 export function zdrAllowedHosts(model, { table = ZDR_TABLE, own } = {}) {
+  if (!validOnly(own)) return [];
   const tags = hostsOf(zdrRowOf(model, table)).map(([tag]) => tag);
   return Array.isArray(own) ? tags.filter(t => named(t, own)) : tags;
 }
@@ -70,15 +72,14 @@ export function zeroRetentionStops(seats, { table = ZDR_TABLE } = {}) {
     if (seat.provider === 'openrouter') {
       covered += 1;
       const row = zdrRowOf(seat.model, table), own = seat.extra?.provider?.only, all = hostsOf(row);
-      const hosts = all.filter(([tag]) => !Array.isArray(own) || named(tag, own));
+      const hosts = validOnly(own) ? all.filter(([tag]) => own === undefined || named(tag, own)) : [];
       // the hosts the seat's own provider.ignore bans are not hosts this call can use (the request subtracts them: src/price-pin.js withZdr); the counts below agree with it (0.8.4 release chores, the MiMo/PrimaLabs ban)
-      const ign = Array.isArray(seat.extra?.provider?.ignore) ? seat.extra.provider.ignore.filter(g => typeof g === 'string') : [];
-      const left = hosts.filter(([tag]) => !ign.some(g => tag === g || tag.startsWith(g + '/')));
+      const left = hosts.filter(([tag]) => !hostIgnored(tag, seat.extra?.provider?.ignore));
       let why = null, pin = null;
       if (!row) why = 'not_listed';
       else if (all.length === 0) why = 'none_used';
       else if (hosts.length === 0) why = 'own_only';
-      else if (left.length === 0) why = null;   // every host the setting would use is banned by the seat's own ignore: none of the reasons above says that (a ROADMAP line), so no stop is named here; the call itself says it (ZeroRetentionNoHost, src/price-pin.js)
+      else if (left.length === 0) why = 'all_ignored';
       else { pin = basePinOf(seat); if (!left.some(([, h]) => underPin(h, pin))) why = 'none_under_pin'; }
       if (why === null) continue;
       const key = seat.model + '|' + why + '|' + (why === 'none_under_pin' ? pin.prompt + '/' + pin.completion : '');
@@ -118,10 +119,15 @@ export function resolveZeroRetention(seats, { flag, flagSource = '--zero-retenti
     } else if (!(age <= ZDR_STALE_DAYS)) {
       refusal = `Zero retention is on, but the list of zero-retention hosts this program holds is from ${table.asOf} and is older than ${ZDR_STALE_DAYS} days, so it cannot say which seats a host serves. Nothing was started and nothing was spent. To refresh it, run: council refresh-zdr-list. To run anyway, switch it off with ${offWay}.`;
     } else if (stops.length) {
-      const clause = s => ({ not_listed: ', not on that list', none_used: ', none of its hosts on that list is one this setting uses', own_only: ', none of the hosts its own provider.only names is one this setting uses', none_under_pin: ', none at or under its price limit of $' + (s.pin?.prompt) + ' and $' + (s.pin?.completion) + ' per million tokens' })[s.why];
+      const clause = s => ({ not_listed: ', not on that list', none_used: ', none of its hosts on that list is one this setting uses', own_only: ', none of the hosts its own provider.only names is one this setting uses', all_ignored: ', provider.ignore excludes every remaining host', none_under_pin: ', none at or under its price limit of $' + (s.pin?.prompt) + ' and $' + (s.pin?.completion) + ' per million tokens' })[s.why];
       const list = cut(stops.map(s => `${s.model} (${seatsWord(s.count)}${clause(s)})`).join(', '));
       const claude = stops.some(s => s.model.startsWith('anthropic/'));
-      refusal = `Zero retention is on, but this program has no host it may send ${list} to (OpenRouter's list of ${table.asOf}). Nothing was started and nothing was spent. To run anyway, switch it off with ${offWay}${claude ? ', or send the Claude seats straight to Anthropic with --claude-route anthropic (that needs ANTHROPIC_API_KEY, and seats called straight to a lab are not covered by this setting)' : ''}.`;
+      // A-DRAFT. The run can keep its privacy setting while the person checks the seat.
+      if (stops.some(s => s.why === 'all_ignored')) {
+        refusal = `Zero retention is on, but this program has no host it may send ${list} to (OpenRouter's list of ${table.asOf}). No new request was started. Check the chain's host restrictions and the list before continuing.`;
+      } else {
+        refusal = `Zero retention is on, but this program has no host it may send ${list} to (OpenRouter's list of ${table.asOf}). Nothing was started and nothing was spent. To run anyway, switch it off with ${offWay}${claude ? ', or send the Claude seats straight to Anthropic with --claude-route anthropic (that needs ANTHROPIC_API_KEY, and seats called straight to a lab are not covered by this setting)' : ''}.`;
+      }
     }
   }
   return { on, changed, covered, notCovered, stops, refusal };

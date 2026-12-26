@@ -1,9 +1,10 @@
 // 0.8.4 cache part (b)2, FIX 7 (C&C 10 Nov 2026, the owner's yes after the paid cache test, then widened by him to every OpenRouter call): one OpenRouter session id per RUN, sent as the top-level `session_id` of every OpenRouter request, so the host that wrote a cache entry answers the next call.
-// ONE ROW (C&C's ruling: "one row"), SID-1, two halves:
+// The original row (C&C's ruling: "one row"), SID-1, two halves:
 //   (a) THE RUN'S ID, real verbs, offline, $0: a mock chain with an external critic pauses; the id is in run.json (`openrouter_session`, a random id of a fixed shape that holds nothing of the run), a resume carries THE SAME ONE, and the stages finished in sitting 1 still replay from disk: no staleness warning, nothing asked again
 //       (the FIX 4 class: the id is in no config, no fingerprint, no prompt hash).
 //   (b) THE REQUEST, in process with fetch stubbed: with the id set an OpenRouter call with no marker AND a marked routed Claude call each carry it as a top-level field and NOTHING else of the body changes (the keys of the same request with the id off are the same, `plugins` stays the last key); a seat's own `extra.session_id` wins; a value of another shape is not sent; with no id set no request carries one. NOT checked here: a non-OpenRouter call (the body line is guarded by `provider === 'openrouter'`, src/providers.js callOpenAICompat).
-// LIMIT (stated): the real-verb half makes no OpenRouter call (offline), so the line in src/cli.js that hands the id to the adapter is checked by a scan of that line (with a known-bad), not by a request.
+// SID-1 limit: the real-verb half makes no OpenRouter call (offline), so the line in src/cli.js that hands the id to the adapter is checked by a scan of that line (with a known-bad), not by a request.
+// SID-2 also checks the actual CLI request on two consecutive sittings at a local fake.
 // RED RUN: against the tree before the change (323bc03c) plus this file: (a) fails at the id in run.json (the field does not exist) and half (b) never runs; the replay-from-disk part passes there (it pins what held: NO RED OF ITS OWN, the red evidence is the id in run.json, and on the final tree the request body).
 import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -11,7 +12,8 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { typeCap } from './helpers/typed-cap.js';
 import { submitStageAnswer } from '../src/stage-submission.js';
 import * as Providers from '../src/providers.js';
 import { runSingleStage, setBudget, setCache } from '../src/chain.js';
@@ -90,4 +92,57 @@ test('SID-1 the run\'s OpenRouter session id: made once and kept in run.json (a 
   Providers.setOpenRouterSessionId('not-an-id');
   const bad = await call(LUNA, 'sid-bad');
   assert.equal('session_id' in bad.bodies[0], false, 'a value of another shape is not sent');
+});
+
+test('SID-2 a routed Claude request in each CLI sitting carries the same saved id', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'session-on-request-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'chains'));
+  mkdirSync(join(dir, 'tasks'));
+  const config = mockChain();
+  const writer = { provider: 'anthropic', model: 'claude-haiku-5-5', maxTokens: 2000, lab: 'author', extra: { output_config: { effort: 'high' } } };
+  config.seats.builder = writer;
+  config.seats.reviser = writer;
+  config.seats.critics = [{ provider: 'mock', model: 'mock-critic-a', lab: 'local' },
+    { provider: 'external', model: 'session', lab: 'guest' }];
+  writeFileSync(join(dir, 'chains', 'wc.json'), JSON.stringify(config));
+  writeFileSync(join(dir, 'tasks', 't.md'), '# A desk\n');
+  const recorder = join(dir, 'route-check.mjs');
+  writeFileSync(recorder, [
+    "import { appendFileSync } from 'node:fs';",
+    'globalThis.fetch = async (target, options) => {',
+    '  const { session_id, model, reasoning } = JSON.parse(options.body);',
+    "  appendFileSync('sent.jsonl', JSON.stringify({ target, session_id, model, effort: reasoning?.effort }) + '\\n');",
+    "  return new Response(JSON.stringify({ model, provider: 'Anthropic', choices: [{ finish_reason: 'stop', message: { content: '# Desk\\n\\nCheck the door.' } }],",
+    '    usage: { prompt_tokens: 80, completion_tokens: 14, cost: 0.00002 } }));',
+    '};',
+  ].join('\n'));
+  const run = args => spawnSync(process.execPath, ['--import', pathToFileURL(recorder).href, join(root, 'src', 'cli.js'), ...args], {
+    cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: dir, OPENROUTER_API_KEY: 'sk-test-dummy-key' }, timeout: 60000,
+  });
+  const a = run(['--chain', 'wc', '--task', 'tasks/t.md', '--claude-route', 'openrouter', '--max-usd', '8']);
+  assert.equal(a.status, 21, a.stdout + a.stderr);
+  const rd = join(dir, 'runs', readdirSync(join(dir, 'runs'))[0]);
+  assert.ok(!existsSync(join(dir, 'sent.jsonl')));
+  typeCap(rd, '8');
+  const first = run(['--resume', rd]);
+  assert.equal(first.status, 3, first.stdout + first.stderr);
+  const before = readJson(join(rd, 'run.json'));
+  assert.equal(before.claude_route, 'openrouter');
+  assert.match(before.openrouter_session, ID);
+  const sent = () => readFileSync(join(dir, 'sent.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.equal(sent().length, 1);
+  const panel = readFileSync(join(rd, 'panel-1-local.md'), 'utf8');
+  submitStageAnswer(rd, 'panel-1-guest', panel);
+  const b = run(['--resume', rd]);
+  assert.equal(b.status, 3, b.stdout + b.stderr);
+  assert.ok(existsSync(join(rd, 'NEEDS-panel-2-guest.md')));
+  assert.equal(readJson(join(rd, 'run.json')).openrouter_session, before.openrouter_session);
+  assert.equal(sent().length, 2, b.stdout + b.stderr);
+  for (const req of sent()) {
+    assert.equal(req.target, 'https://openrouter.ai/api/v1/chat/completions');
+    assert.equal(req.session_id, before.openrouter_session);
+    assert.equal(req.model, 'anthropic/claude-haiku-5.5');
+    assert.equal(req.effort, 'high');
+  }
 });

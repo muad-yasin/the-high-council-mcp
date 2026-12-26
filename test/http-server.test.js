@@ -275,7 +275,8 @@ test('HT-1 POST /runs: a child that exits 22 (finished, panel not agreed) is a c
   } finally { await close(); rmSync(relayRoot, { recursive: true, force: true }); }
 });
 
-// The resume route accepts only an id whose folder exists under THIS repo's own runs/ (safeRunId), but works in the server's relayRoot: the next two rows plant an empty marker folder with a far-future id in the repo (removed after) and the real one in relayRoot.
+// Plant matching IDs in two roots. A marker under the developer checkout
+// cannot stand in for inspecting the configured server root.
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 function plantRun(id, relayRoot, files = ['PLAN.md', 'BOARD.md', 'HANDOFF.md']) {
   const marker = join(REPO_ROOT, 'runs', id);
@@ -296,6 +297,21 @@ test('HT-2 POST /runs/:id/resume: a child that exits 22 is a completed resume ({
     const body = await res.json();
     assert.equal(res.status, 200, JSON.stringify(body));
     assert.deepEqual(body, { success: true });
+    const board = join(relayRoot, 'runs', id, 'BOARD.md');
+    rmSync(board);
+    mkdirSync(board);
+    const incomplete = await fetch(`${base}/runs/${id}/resume`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...auth() }, body: JSON.stringify({ answersText: 'retry' }) });
+    assert.equal(incomplete.status, 500);
+    assert.deepEqual((await incomplete.json()).missing, ['BOARD.md']);
+    // The marker at the package root has the same id but no authority
+    // over a protected run in the actual server root.
+    mkdirSync(join(relayRoot, 'runs', id, '.thc-route'));
+    const hidden = await fetch(`${base}/runs/${id}/attachments`, { headers: auth() });
+    assert.equal(hidden.status, 404);
+    const blocked = await fetch(`${base}/runs/${id}/resume`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...auth() }, body: JSON.stringify({ answersText: 'other' }) });
+    assert.equal(blocked.status, 404);
   } finally { await close(); unplant(); rmSync(relayRoot, { recursive: true, force: true }); }
 });
 

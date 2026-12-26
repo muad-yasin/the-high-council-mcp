@@ -22,10 +22,11 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const need = (cond, what) => { if (!cond) throw new TypeError(`start scope: ${what}`); };
 
 export function buildStartScope(parts = {}) {
-  const { taskSha256, contextSha256, chainSha256, seats, policySha256, sensitivityFloor, piiMode, userPrices, deliverableSha256 = null, caps = [], providerPreference = [] } = parts;
+  const { taskSha256, contextSha256, chainSha256, settingsSha256 = null, seats, policySha256, sensitivityFloor, piiMode, userPrices, deliverableSha256 = null, caps = [], providerPreference = [] } = parts;
   need(HEX64.test(taskSha256 ?? ''), 'taskSha256 must be a sha256 hex digest');
   need(contextSha256 === null || HEX64.test(contextSha256 ?? ''), 'contextSha256 must be a sha256 hex digest or null');
   need(HEX64.test(chainSha256 ?? ''), 'chainSha256 must be a sha256 hex digest');
+  need(settingsSha256 === null || HEX64.test(settingsSha256 ?? ''), 'settingsSha256 must be a sha256 hex digest or null');
   // CR-5B-004: a seat may name NO model (an external seat is written `{ "provider": "external" }`, and a mock one may be): its model is null in the scope, never a crash after the run folder and the lock exist. A seat WITH a model hashes exactly as before.
   need(Array.isArray(seats) && seats.every(s => s && typeof s.role === 'string' && typeof s.provider === 'string' && (typeof s.model === 'string' || s.model === null)), 'seats must be [{ role, provider, model|null }]');
   need(policySha256 === null || HEX64.test(policySha256 ?? ''), 'policySha256 must be a sha256 hex digest or null');
@@ -37,6 +38,8 @@ export function buildStartScope(parts = {}) {
   need(Array.isArray(providerPreference) && providerPreference.every(r => r && typeof r.key === 'string' && r.key.startsWith('openrouter/') && Array.isArray(r.prefer) && r.prefer.length && r.prefer.every(t => typeof t === 'string' && t.length)) && new Set(providerPreference.map(r => r.key)).size === providerPreference.length, 'providerPreference must be [{ key: "openrouter/<model>", prefer: [endpoint tag] }] with distinct keys ([] when the project has no provider-preference.json row for a seat)');
   const scope = {
     task_sha256: taskSha256, context_sha256: contextSha256, chain_sha256: chainSha256,
+    // The unmodified file hash cannot bind an override recorded in run.json.
+    ...(settingsSha256 !== null ? { settings_sha256: settingsSha256 } : {}),
     seats: seats.map(s => ({ role: s.role, provider: s.provider, model: s.model })),
     policy_sha256: policySha256, sensitivity_floor: sensitivityFloor, pii_mode: piiMode,
     // T5b: OMITTED when absent (every start before it hashes exactly as it did): the draft a handoff / contract draft works from; a changed draft is an AMEND of the same logical run, not a new one.
@@ -57,6 +60,6 @@ export function buildStartScope(parts = {}) {
  */
 export function changedParts(before, after) {
   const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-  const parts = [['task_sha256', 'the task'], ['context_sha256', 'the context documents'], ['deliverable_sha256', 'the draft it works from'], ['chain_sha256', 'the chain file'], ['seats', 'the seats'], ['policy_sha256', 'the policy file'], ['sensitivity_floor', 'the sensitivity floor'], ['pii_mode', 'the personal-data check'], ['user_prices', 'a price row of the project\'s pricing.user.json'], ['caps', 'the spending caps in force'], ['provider_preference', 'the project\'s host preferences (provider-preference.json)']];
+  const parts = [['task_sha256', 'the task'], ['context_sha256', 'the context documents'], ['deliverable_sha256', 'the draft it works from'], ['chain_sha256', 'the chain file'], ['settings_sha256', 'the saved run settings'], ['seats', 'the seats'], ['policy_sha256', 'the policy file'], ['sensitivity_floor', 'the sensitivity floor'], ['pii_mode', 'the personal-data check'], ['user_prices', 'a price row of the project\'s pricing.user.json'], ['caps', 'the spending caps in force'], ['provider_preference', 'the project\'s host preferences (provider-preference.json)']];
   return parts.filter(([k]) => !same(before?.[k], after?.[k])).map(([, name]) => name);
 }

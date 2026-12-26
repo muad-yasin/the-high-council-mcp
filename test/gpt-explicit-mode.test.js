@@ -159,7 +159,7 @@ test('GPC7 the reservation: a marked call, an unmarked call and a call with no i
   for (const r of reserved) assert.ok(near(r, want), `reserved ${r}, the write-priced worst case ${want}`);
 });
 
-test("GPC8 the price of the two measured replies of a marked call through the adapter: on gpt-6-luna at THC's row arithmetic of the counts (1.10 times the bill, THC's row being 10% over the listed price); on an untested id by today's selected-seat rule", async () => {
+test("GPC8 the price of the two measured replies of a marked call through the adapter: on gpt-6-luna at THC's row arithmetic of the counts (December base and separate cache multipliers); on an untested id by today's selected-seat rule", async () => {
   need();
   const row = id => { const p = C.priceAt('openrouter', id, 5000); return { in: p.in, out: p.out, rm: Math.min(1, p.cacheReadMult ?? 1), wm: C.autoWriteMultOf(p) }; };
   const priced = (u, r) => ((u.prompt_tokens - u.prompt_tokens_details.cached_tokens - u.prompt_tokens_details.cache_write_tokens) * r.in + u.prompt_tokens_details.cache_write_tokens * r.in * r.wm + u.prompt_tokens_details.cached_tokens * r.in * r.rm + u.completion_tokens * r.out) / 1e6;
@@ -167,7 +167,12 @@ test("GPC8 the price of the two measured replies of a marked call through the ad
   for (const [name, u] of Object.entries(MEASURED)) {
     const [luna, sol] = await withServer(u, async baseUrl => [await ask(baseUrl, LUNA, `gpc8-${name}`, true), await ask(baseUrl, SOL62, `gpc8-s-${name}`, true)]);
     assert.ok(near(luna.usd, priced(u, row(LUNA))), `${name}: gpt-6-luna ${luna.usd} vs the row arithmetic ${priced(u, row(LUNA))}`);
-    assert.ok(Math.abs(luna.usd / u.cost - 1.1) < 1e-9, `${name}: THC's figure is 1.10 times the bill (${luna.usd / u.cost})`);
+    // CHANGED ACCEPTED. Check the original Azure bill and November
+    // ratio separately from the mixed December rates in 61c5afbf.
+    const historical = priced(u, { in: 0.1, out: 0.5, rm: 0.1, wm: 1.25 });
+    assert.ok(near(historical, u.cost), name);
+    assert.ok(Math.abs(priced(u, { in: 0.11, out: 0.55, rm: 0.1, wm: 1.25 }) / u.cost - 1.1) < 1e-9);
+    assert.ok(near(luna.usd, { write: 0.0007525, read: 0.000162944 }[name]), name);
     assert.equal(luna.usage.cacheCounts, undefined, `${name}: priced by its counts, no cacheCounts`);
     assert.ok(near(sol.usd, today(u, row(SOL62))), `${name}: gpt-6.2-sol keeps today's rule: ${sol.usd} vs ${today(u, row(SOL62))}`);
     assert.equal(sol.usage.cacheCounts, 'write-in-input', `${name}: gpt-6.2-sol, today's record`);

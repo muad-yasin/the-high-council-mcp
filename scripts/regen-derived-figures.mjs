@@ -36,6 +36,25 @@ export function reviewNotesBound(c) {
   const passes = ladder ? ladder.climb[1] + ladder.climb[2] + 1 : 1 + Object.values(c.layerRevisions ?? {}).reduce((a, b) => a + b, 0);
   return (block * (rounds - 1) * passes).toFixed(2);
 }
+// Read the comparison clause after any mechanical rewrite. A decimal
+// point does not end a sentence. A semicolon separates two claims.
+function checkCapClaims(name, where, text, estimate, problems) {
+  const subjects = [['expected figure', estimate.expectedUsd], ['cheapest end', estimate.floorUsd]];
+  for (const clause of text.split(/[;|\n]|[.!?](?=\s|$)/)) {
+    const words = clause.toLowerCase().replace(/\([^()]*\)/g, ' ').replace(/\s+/g, ' ');
+    for (const [subject, amount] of subjects) {
+      const start = words.indexOf(subject);
+      if (start < 0 || !Number.isFinite(amount)) continue;
+      const claim = words.slice(start + subject.length);
+      const above = /\b(?:is|are) above (?:the default cap|it)\b/.test(claim);
+      const fits = /\bfits? under (?:the default cap|it)\b/.test(claim);
+      const over = amount > DEFAULT_MAX_USD;
+      if (over ? !fits : !above) continue;
+      problems.push(`${name}: the ${where} says the ${subject} ${over ? 'fits under' : 'is above'} the default cap of $${DEFAULT_MAX_USD}, but ${usd(amount)} ${over ? 'does not' : 'is not'}; write the sentence by hand`);
+    }
+  }
+}
+
 /** One pass. `overlay` (rel path -> text) replaces what is on disk, for the test. Returns { changes: Map(rel -> new text), notes: [string], problems: [string] }. */
 export function deriveOnce(root = DEFAULT_ROOT, overlay = new Map()) {
   const base = rel => (overlay.has(rel) ? overlay.get(rel) : readFileSync(join(root, rel), 'utf8'));
@@ -57,8 +76,14 @@ export function deriveOnce(root = DEFAULT_ROOT, overlay = new Map()) {
   // 3. the dry-run figures in the planning chains' descriptions, the AI-README rows and sentences, the README, the landing sentence
   for (const name of allChains()) {
     const rel = relOf(name); const c = chainOf(name); const d = c.description || '';
-    const mE = /(\$[0-9][0-9,.]*[0-9]) expected/.exec(d); const mM = /upper estimate of (\$[0-9][0-9,.]*[0-9])/.exec(d);
-    if (!mE || !mM) continue;
+    const mE = /(\$[0-9]+\.[0-9]{2}) expected\b/.exec(d); const mM = /upper estimate of (\$[0-9]+\.[0-9]{2})(?![0-9]|\.[0-9])/.exec(d);
+    if (!mE || !mM) {
+      // The reference chain deliberately prints neither amount. Never
+      // let a damaged price or a missing pair silently drop a priced row.
+      const unpriced = name === 'plan-the-high-council' && !/\$|Dry run \(/.test(d);
+      if (/^plan-/.test(name) && !unpriced) problems.push(`${name}: the description needs a readable expected amount and upper estimate`);
+      continue;
+    }
     const r = dryRunReport(c, { defaultCapUsd: DEFAULT_MAX_USD }).estimate;
     const nE = usd(r.expectedUsd), nM = usd(r.maximumUsd);
     const mF = /cheapest end,? \(?(\$[0-9]+(?:\.[0-9]+)?)/.exec(d); const nF = Number.isFinite(r.floorUsd) ? usd(r.floorUsd) : null;
@@ -81,17 +106,21 @@ export function deriveOnce(root = DEFAULT_ROOT, overlay = new Map()) {
     const rel = relOf(name); const c = chainOf(name); const d = c.description || '';
     if (!/ expected/.test(d)) continue;
     const r = dryRunReport(c, { defaultCapUsd: DEFAULT_MAX_USD }).estimate;
-    if (!(r.floorUsd > DEFAULT_MAX_USD) && /cheapest end \(\$[0-9.,]+[^)]*\)\s+(?:are|is) above the default cap/.test(d)) problems.push(`${name}: the description says the cheapest end is above the default cap of ${cap}, but ${usd(r.floorUsd)} is not`);
-    // the expected figure itself above the cap (the ladder's expected shape is three top-layer reads): a sentence that says it fits under the cap is false and is not rewritten here, a person writes it (the owner's call: the default cap or the sentence)
-    if (r.expectedUsd > DEFAULT_MAX_USD && /expected figure \(\$[0-9.,]+\) fits under it/.test(d)) problems.push(`${name}: the description says the expected figure fits under the default cap of ${cap}, but ${usd(r.expectedUsd)} does not; write the sentence by hand`);
+    const check = () => {
+      checkCapClaims(name, 'description', chainOf(name).description, r, problems);
+      for (const row of get('AI-README.md').split('\n')) {
+        if (row.startsWith(`| \`${name}\` |`)) checkCapClaims(name, 'AI-README row', row, r, problems);
+      }
+    };
     if (!(r.maximumUsd > DEFAULT_MAX_USD)) {
       if (d.includes(`above the default cap of ${cap}`)) problems.push(`${name}: the description says a figure is above the default cap of ${cap}, but the upper estimate ${usd(r.maximumUsd)} is not`);
+      check();
       continue;
     }
     // upper estimate above the cap
     const oldFits = `Every figure printed here fits under the ${cap} default cap, and under the Claude Desktop bundle's default Spend ceiling of $${DESKTOP_DEFAULT_MAX_USD}.`;
     if (d.includes(oldFits)) {
-      if (r.maximumUsd > DESKTOP_DEFAULT_MAX_USD) { problems.push(`${name}: above the Claude Desktop ceiling too; write the description sentence by hand`); continue; }
+      if (r.maximumUsd > DESKTOP_DEFAULT_MAX_USD) { problems.push(`${name}: above the Claude Desktop ceiling too; write the description sentence by hand`); check(); continue; }
       set(rel, get(rel).split(oldFits).join(`The upper estimate (${usd(r.maximumUsd)}) is above the default cap of ${cap}; the expected figure (${usd(r.expectedUsd)}) fits under it. On the command line that cap is not a limit for a paid run: it is the figure the dry run compares a chain with. Every figure printed here fits under the Claude Desktop bundle's default Spend ceiling of $${DESKTOP_DEFAULT_MAX_USD}.`));
       const oldRow = `Every figure fits under the default cap of ${cap}. This roster has not run.`;
       set('AI-README.md', get('AI-README.md').split('\n').map(l => (l.startsWith(`| \`${name}\` |`) && l.includes(oldRow)) ? l.replace(oldRow, `Its upper estimate (${usd(r.maximumUsd)}) is above the default cap of ${cap}; the expected figure (${usd(r.expectedUsd)}) fits under it. This roster has not run.`) : l).join('\n'));
@@ -106,6 +135,7 @@ export function deriveOnce(root = DEFAULT_ROOT, overlay = new Map()) {
       const newR = `Its upper estimate (${usd(r.maximumUsd)}) and cheapest end (${usd(r.floorUsd)}) are above the default cap of ${cap}.`;
       if (get('AI-README.md').includes(oldR)) { set('AI-README.md', get('AI-README.md').split(oldR).join(newR)); notes.push(`${name}: AI-README row rewritten`); }
     }
+    check();
   }
 
   // 6. the review-notes Known-limit bullet (KNOWN-LIMITS.md since 0.8.4; it was in README.md): block x judges x later overseer rounds x passes, at the table prices (test/notes-lane-on.test.js NL-4b computes the same)

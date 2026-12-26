@@ -27,14 +27,14 @@ export { SUPERSEDED_DIR, nextSupersededN };
  * the stage had no files. Never overwrites and never deletes.
  */
 export function archiveSuperseded(runDir, label) {
-  const files = ['md', 'usage.json', 'prompt.json'].filter(ext => existsSync(join(runDir, `${label}.${ext}`)));
+  const files = ['md', 'usage.json', 'submission.json', 'prompt.json'].filter(ext => existsSync(join(runDir, `${label}.${ext}`)));
   if (!files.length) return null;
   const dir = join(runDir, SUPERSEDED_DIR);
   mkdirSync(dir, { recursive: true });
   const n = nextSupersededN(runDir, label);
   // usage first and text last, the same order the CLI writes a stage in: a crash in between leaves
   // the text in place, so the stage still reads as cached and is judged again on the next resume.
-  for (const ext of ['usage.json', 'prompt.json', 'md']) {
+  for (const ext of ['usage.json', 'prompt.json', 'submission.json', 'md']) {
     if (files.includes(ext)) renameSync(join(runDir, `${label}.${ext}`), join(dir, `${label}.${n}.${ext}`));
   }
   return n;

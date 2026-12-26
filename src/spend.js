@@ -24,15 +24,17 @@
 // content - what a run was about is not spend data.
 
 import { providerReportedOf } from './provider-reported.js';
+import { readRoute } from './route-store.js';
+import { stageUsageFiles } from './stage-view.js';
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { supersededSpendOf, supersededStagesOf, supersededUnknownFilesOf } from './superseded.js';
-import { countedExtrasOf, countedSummaryOf, reservationRecordsOf } from './counted-spend.js';
+import { countedExtrasOf, countedRecordsOf, countedSummaryOf, summariseCounted, reservationRecordsOf } from './counted-spend.js';
 import { usdFigure } from './usd-figure.js';
 import { unreplayedOf } from './unreplayed.js';
 import { deriveRunStatus, stoppedShortFile, waitingStages } from './run-status.js';
 import { readStoppedMarker, waitsForPerson, ROUND_STOPPED_STATE } from './stop-files.js';
-import { runFolderKind } from './run-files.js';
+import { ordinaryHistory, runFolderKind } from './run-files.js';
 import { readTreeRecord, stateOf as treeStateOf } from './tree-record.js';
 
 const readJson = p => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
@@ -90,9 +92,7 @@ export function usageSpendOf(dir) {
   let usd = 0;
   let stages = 0;
   const unknownFiles = [];
-  for (const f of readdirSync(dir)) {
-    if (!f.endsWith('.usage.json')) continue;
-    const u = readJson(join(dir, f));
+  for (const [f, u] of stageUsageFiles(dir)) {
     const n = isRecord(u) ? usdFigure(u.usd) : null;
     if (n === null) unknownFiles.push(f); else usd += n;
     stages += 1;
@@ -101,7 +101,23 @@ export function usageSpendOf(dir) {
 }
 
 // 0.8.2 item 8b (src/spend-reservations.js): a call that was in flight when its process ended stays charged at its worst case, here and in a resume's cap. The one recorded figure in this derivation.
+// A controlled ledger is monetary evidence, not an ordinary run report.
+// Even when its details are unavailable we cannot call the amount known.
+function protectedCost(dir) {
+  let summary, unknownFigures;
+  try {
+    const rows = countedRecordsOf(dir);
+    summary = summariseCounted(rows);
+    unknownFigures = rows.filter(r => r.unknown).length;
+    if (readRoute(dir)?.breach?.reason === 'Conflicting settlement') unknownFigures++;
+  } catch { unknownFigures = 1; }
+  const usd = summary?.usd ?? 0;
+  return { usd, countedUsd: usd, estimatedUsd: summary?.estimatedUsd ?? 0,
+    complete: false, chain: null, unknownFigures, unknownFiles: unknownFigures ? ['.thc-route'] : [] };
+}
+
 function costOfRun(dir) {
+  if (!ordinaryHistory(dir)) return protectedCost(dir);
   const r = costOfRunSettled(dir);
   // 0.8.4 unit 6 (D11): a report that carries `totals.counted` says its folder was read by the one reader (src/counted-spend.js) when it was written. The figure is then the reader's own, now or as the report froze it, whichever is larger (a file
   // added after the report is in the first, a file deleted since is in the second), so `--spend` and the report agree across sittings. The reader's figure already holds the unsettled and settled-without-file records: no extras on top.
@@ -163,7 +179,7 @@ function costOfRunSettled(dir) {
  * holds the total already and leaves the settled-without-file records out. The tree's accounting (src/tree-budget.js) takes exactly these off what it adds for a reservation, so a call counts once: the member, `--spend` and the tree read one figure per record.
  */
 export function settledNoFileCountedBy(dir) {
-  const r = costOfRunSettled(dir);
+  const r = ordinaryHistory(dir) ? costOfRunSettled(dir) : protectedCost(dir);
   const out = new Map();
   if (r.complete && r.countedUsd === undefined) return out;
   for (const x of reservationRecordsOf(dir)) if (x.source === 'settled') out.set(x.reservationId, (out.get(x.reservationId) ?? 0) + x.usd);
@@ -184,6 +200,10 @@ export const runSpendIsKnown = dir => runSpendOf(dir).unknownFigures === 0;
 //
 // Per-call/per-stage cost breakdown for one run: [{ label, provider, model, usd }, ...].
 function stagesOfRun(dir) {
+  if (!ordinaryHistory(dir)) {
+    const { usd, unknownFigures } = protectedCost(dir);
+    return [{ usd, unknown: unknownFigures > 0 }];
+  }
   const report = readJson(join(dir, 'report.json'));
   if (Array.isArray(report?.stages)) {
     const extra = readJson(join(dir, 'handoff-from-run.usage.json'));
@@ -191,9 +211,7 @@ function stagesOfRun(dir) {
       ...(extra ? [stageRow('handoff-from-run', extra.provider, extra.model, extra.usd)] : []), ...supersededStagesOf(dir)];
   }
   const stages = [];
-  for (const f of readdirSync(dir)) {
-    if (!f.endsWith('.usage.json')) continue;
-    const u = readJson(join(dir, f));
+  for (const [f, u] of stageUsageFiles(dir)) {
     if (!u) continue;
     stages.push(stageRow(f.replace(/\.usage\.json$/, ''), u.provider, u.model, u.usd));
   }
@@ -242,6 +260,11 @@ function stateOf(dir) {
 
 // One row of either report. A folder an advice call made before its start names its chain only in advice.meta.json.
 function runRow(id, when, dir) {
+  if (!ordinaryHistory(dir)) {
+    const { usd, chain, complete, unknownFigures, unknownFiles, estimatedUsd } = protectedCost(dir);
+    return { id, when, usd, chain, state: 'paused', complete, unknownFigures, unknownFiles,
+      ...(estimatedUsd ? { estimatedUsd } : {}) };
+  }
   const { usd, chain, complete, unknownFigures, unknownFiles } = costOfRun(dir);
   const estimatedUsd = countedSummaryOf(dir)?.estimatedUsd ?? 0;   // 0.8.4 unit 6 (D11): the part of this folder's counted figure that is an estimate (absent when none)
   const providerReported = providerReportedOf(dir);   // 0.8.4 unit 2: what the provider reported beside THC's usd (unverified, counted nowhere); absent when the folder holds no paid OpenRouter record
@@ -269,6 +292,7 @@ export function treeIsAbandoned(runsDir, treeId) {
 function treeSubtotals(runsDir, rows) {
   const claimed = new Map();
   for (const row of rows) {
+    if (!ordinaryHistory(join(runsDir, row.id))) continue;
     const treeId = readJson(join(runsDir, row.id, 'run.json'))?.tree?.treeId;
     if (typeof treeId !== 'string' || !TREE_ID.test(treeId)) continue;
     if (!claimed.has(treeId)) claimed.set(treeId, []);
@@ -405,10 +429,13 @@ export function costToday(runsDir, { date = new Date(), now = Date.now() } = {})
 // reservations (at their worst case), each by the capName it carries. A record without one counts in no cap (the run total holds it). Derived from the folder, never
 // recorded; an unreadable usage file counts nowhere here, as the run total's reader treats it.
 export function capSpentOf(dir, capName) {
-  let names = [];
-  try { names = readdirSync(dir).filter(n => n.endsWith('.usage.json')); } catch { return 0; }
+  if (!ordinaryHistory(dir)) {
+    return countedRecordsOf(dir).reduce((n, r) => n + (r.capName === capName ? r.usd : 0), 0);
+  }
   let usd = 0;
-  for (const n of names) { try { const u = JSON.parse(readFileSync(join(dir, n), 'utf8')); if (u?.capName === capName && Number.isFinite(u.usd) && u.usd > 0) usd += u.usd; } catch { /* unreadable: counted nowhere here */ } }
+  for (const u of stageUsageFiles(dir, { optional: true }).values()) {
+    if (u?.capName === capName && Number.isFinite(u.usd) && u.usd > 0) usd += u.usd;
+  }
   for (const r of supersededStagesOf(dir)) if (r.capName === capName) usd += r.usd;
   usd += countedExtrasOf(dir, { capName }).usd;   // 0.8.4 unit 6: the unsettled reservations no file carries and the settled calls with no file, each by the capName its reserved line names
   return usd;

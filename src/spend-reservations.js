@@ -21,24 +21,48 @@ import { join } from 'node:path';
 import { BILLING_CAP_IDS } from './caps.js';
 import { resumesUsedIn } from './superseded.js';
 import { basisField } from './counted-bases.js';
+import { hasRoute, readRoute } from './route-store.js';
+import { UNIT, units } from './route-cost.js';
 
 export const RESERVATIONS_FILE = 'spend-reservations.jsonl';
 export const RESERVATIONS_SCHEMA = 'spend-reservations/1';
 const clip = (v, n = 200) => String(v ?? '').slice(0, n);
 
-/** Every parsed line of the run folder's reservations file (never throws; a missing, torn or corrupt file reads as none). The one reader the counted-spend module and the functions below share. */
+/** Ordinary torn lines still read as before. A damaged private
+ * journal cannot be interpreted as a zero-cost run. */
 export function reservationLinesOf(runDir) { return readLines(runDir); }
 function readLines(runDir) {
-  let raw;
-  try { raw = readFileSync(join(runDir, RESERVATIONS_FILE), 'utf8'); } catch { return []; }
+  const record = readRoute(runDir);
   const out = [];
+  const managed = new Set();
+  if (record?.route.funding) for (const { request: { choice }, execution } of record.steps) {
+    for (const a of execution.attempts) {
+      if (!a.id || managed.has(a.id) || !units(a.held) || (a.settlement && !units(a.settlement.units))) {
+        throw new Error('Invalid attempt cost');
+      }
+      managed.add(a.id);
+      const { provider, model } = choice.cost.seat;
+      const base = { schema: RESERVATIONS_SCHEMA, id: a.id, candidate: true };
+      out.push({ ...base, event: 'reserved', label: choice.stage, seat: provider + '/' + model,
+        at: new Date(a.at).toISOString(), capName: provider, usd: a.held / UNIT });
+      if (a.settlement) out.push({ ...base, event: 'settled', at: new Date(a.closed).toISOString(),
+        outcome: a.settlement.units ? 'recorded' : 'failed', usd: a.settlement.units / UNIT });
+    }
+  }
+  let raw;
+  try { raw = readFileSync(join(runDir, RESERVATIONS_FILE), 'utf8'); } catch { return out; }
   // A line is complete only when it ends in a newline: a last segment without one is a write a crash cut short, and is ignored.
   const parts = raw.split('\n');
   parts.pop();
   for (const line of parts) {
     let o;
     try { o = JSON.parse(line); } catch { continue; }
-    if (o && typeof o === 'object' && o.schema === RESERVATIONS_SCHEMA && typeof o.id === 'string') out.push(o);
+    if (!o || typeof o !== 'object' || o.schema !== RESERVATIONS_SCHEMA || typeof o.id !== 'string') continue;
+    // The projected attempt is its only reservation and settlement.
+    if (managed.has(o.id)) continue;
+    if (managed.has(o.standsFor)) delete o.standsFor;
+    if (record) delete o.candidate;
+    out.push(o);
   }
   return out;
 }
@@ -75,11 +99,15 @@ export const unsettledUsd = runDir => unsettledReservations(runDir).reduce((n, r
  * reservation is the safe side). Ids continue after the ones already in the file, so a resume never reuses one.
  */
 export function openReservations(runDir, { now = () => Date.now(), mirror = null } = {}) {
+  if (hasRoute(runDir)) throw new Error('Unsupported run revision');
   const path = join(runDir, RESERVATIONS_FILE);
   // Ids continue after the highest one in the file, torn or corrupt lines included (a repeated id would read as settled by the older line).
   let n = 0;
   try { for (const m of readFileSync(path, 'utf8').matchAll(/"id":"r(\d+)"/g)) n = Math.max(n, Number(m[1])); } catch { /* no file yet */ }
   const write = obj => {
+    // The writer can outlive its check at open. A stale handle must not
+    // reserve in another format or discharge an existing obligation.
+    if (hasRoute(runDir)) throw new Error('Unsupported run revision');
     // 0.8.3 M2 (PLAN 7.2 item 6): the line is built ONCE, so a tree member's mirror (`mirror(line)`, called right after the run-file write, synchronously) receives exactly the object that was written, `at` included.
     // A mirror that throws makes `reserve()` throw (the call is not sent; the run-file line stays and is charged at its worst case, the safe side) and is swallowed by `settle()` (the mirror then stays unsettled
     // and the gate rejects the settlement). Without a `mirror` nothing changes.

@@ -26,6 +26,12 @@ import { deriveRunStatus } from './run-status.js';
 import { readStoppedMarker } from './stop-files.js';
 import { harnessVersion } from './version.js';
 import { nextRunId } from './run-files.js';
+import { publicRunFile } from './atomic-publication.js';
+import { projectedNames } from './stage-view.js';
+import { hasRoute, readRoute } from './route-store.js';
+import { requireOrdinaryOptions } from './unsupported-run.js';
+import { candidateEnabled } from './run-revision.js';
+import { ownerAt, ownerStatus } from './owner-access.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pkg = resolve(here, '..');
@@ -65,8 +71,10 @@ export function listChains({ cwd = process.cwd() } = {}) {
  * numbers as `council --chain <name> --dry-run`. Calls nothing, needs no key, costs nothing.
  */
 export function price({ chain, cwd = process.cwd(), rounds, claudeRoute, zeroRetention, env } = {}) {
+  requireOrdinaryOptions(arguments[0]);
   const config = readJson(chainPath(chain, resolve(cwd)));
   if (!config) throw new Error(`chain ${chain} is not valid JSON`);
+  requireOrdinaryOptions(config);
   // the project's own price rows (pricing.user.json in cwd, 0.8.3 user price row P2b): this call prices IN-PROCESS, so it reads them; a file that cannot be read in full throws a UserPriceFileError (nothing is priced with less than the file says). run()/resume() spawn the CLI, which reads the same file itself.
   setUserPrices(resolve(cwd));
   if (rounds !== undefined) {
@@ -114,6 +122,7 @@ function runCli(args, { cwd, env, onOutput, signal }) {
   return new Promise((resolvePromise, reject) => {
     // `env` adds to process.env; a key set to undefined removes it for this run only.
     const childEnv = { ...process.env, ...(env || {}) };
+    if (args[0] === '--resume') childEnv.COUNCIL_REQUIRE_SECRET_LEDGER = '1';
     for (const k of Object.keys(childEnv)) if (childEnv[k] === undefined) delete childEnv[k];
     const child = spawn(process.execPath, [cli, ...args], {
       cwd,
@@ -152,6 +161,7 @@ function refuseRemovedSecretOverride(value) {
  * `exitCode`); rejects only when the child process could not be started or was aborted.
  */
 export async function run({ chain, task, cwd = process.cwd(), maxUsd, rounds, draft, fromRun, context, criteria, runId, treeNode, piiGate, claudeRoute, zeroRetention, allowSecretShaped, env, onOutput, signal } = {}) {
+  requireOrdinaryOptions(arguments[0]);
   refuseRemovedSecretOverride(allowSecretShaped);
   const work = resolve(cwd);
   chainPath(chain, work); // a clear error here beats a CLI usage message
@@ -189,6 +199,7 @@ export async function run({ chain, task, cwd = process.cwd(), maxUsd, rounds, dr
  * (pass a higher maxUsd). Stages already on disk replay from disk and cost nothing again.
  */
 export async function resume({ runDir, cwd = process.cwd(), maxUsd, claudeRoute, zeroRetention, allowSecretShaped, env, onOutput, signal } = {}) {
+  requireOrdinaryOptions(arguments[0]);
   refuseRemovedSecretOverride(allowSecretShaped);
   const work = resolve(cwd);
   const dir = resolve(work, runDir ?? '');
@@ -204,6 +215,10 @@ function named19(result) {
 }
 
 function statusOf(dir) {
+  if (hasRoute(dir)) {
+    const { status, report } = readRun(dir);
+    return { status, report };
+  }
   const meta = readJson(join(dir, 'run.json'));
   return { status: deriveRunStatus(dir, meta), report: readJson(join(dir, 'report.json')) };
 }
@@ -215,6 +230,15 @@ function statusOf(dir) {
 export function readRun(runDir, { cwd = process.cwd() } = {}) {
   const dir = resolve(cwd, runDir);
   if (!existsSync(dir) || !statSync(dir).isDirectory()) throw new Error(`no such run folder: ${dir}`);
+  if (hasRoute(dir)) {
+    const record = candidateEnabled() ? readRoute(dir) : null;
+    const view = record?.route.creative ? ownerAt(dir) : null;
+    return { runId: basename(dir), runDir: dir, meta: null, stop: null, budgetStop: null,
+      status: view ? ownerStatus(view) : record?.cancelled ? 'stopped' : 'paused',
+      // A filtered projection is not a report-v1 object.
+      report: null,
+      files: Object.keys(view?.files ?? {}).sort(), ...(view && { owner: view.data }) };
+  }
   const meta = readJson(join(dir, 'run.json'));
   const stopped = readJson(join(dir, 'STOPPED-budget.json'));
   return {
@@ -227,7 +251,7 @@ export function readRun(runDir, { cwd = process.cwd() } = {}) {
     // 0.8.1 M6 (additive): an advice call stopped by a person, its client or its wall clock: its STOPPED-<cause>.json, with the
     // cause as `stoppedBy`. null otherwise. budgetStop keeps meaning the spend cap only.
     stop: (() => { const m = readStoppedMarker(dir); return m ? { ...(m.data || {}), stoppedBy: m.stoppedBy } : null; })(), // the file name names the cause
-    files: readdirSync(dir).filter(f => statSync(join(dir, f)).isFile()).sort(),
+    files: projectedNames(dir, readdirSync(dir).filter(publicRunFile).filter(f => statSync(join(dir, f)).isFile())).sort(),
   };
 }
 

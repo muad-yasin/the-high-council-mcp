@@ -64,8 +64,8 @@ export function policyGate({ config, allSeats, work, policyCwd = work, taskText 
  * the policy file did not parse (exit 6) or refused the chain (exit 12). It is also the one place the person's typed cap for every run plugs in later: these commands are run starts, and there is no second gate. It reads the policy file and
  * the spend history; it prints nothing and writes nothing.
  */
-export function sideCommandGate({ config, allSeats, work, policyCwd = work, callFigureUsd = null }) {
-  const gate = policyGate({ config, allSeats, work, policyCwd, callFigureUsd });
+export function sideCommandGate({ config, allSeats, work, policyCwd = work, callFigureUsd = null, typedReads = null }) {
+  const gate = policyGate({ config, allSeats, work, policyCwd, callFigureUsd, typedReads });
   if (gate.parseError) return { text: policyRefusalText(gate, { work }), parseError: true };
   if (gate.policy !== null && !gate.ok) return { text: policyRefusalText(gate, { work, chainName: config.name }), parseError: false };
   return null;

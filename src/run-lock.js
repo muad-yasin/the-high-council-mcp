@@ -9,7 +9,15 @@
 // means nothing on this machine.
 import { openSync, writeSync, closeSync, readFileSync, unlinkSync, writeFileSync, renameSync, statSync, fstatSync, linkSync } from 'node:fs';
 import { hostname } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+
+const leases = new WeakMap();
+
+// A nested writer may borrow the CLI's actual live lease, never just a pid.
+export function ownsRunLock(dir, release, file = LOCK_FILE) {
+  const lease = leases.get(release);
+  return !!lease && lease.path === resolve(dir, file) && isMine(lease.path, lease.mine);
+}
 
 export const LOCK_FILE = '.council.lock';
 
@@ -137,10 +145,15 @@ export function acquireRunLock(runDir, { pid = process.pid, file = LOCK_FILE, un
   const lockPath = join(runDir, file);
   const mine = { pid, host: hostname(), at: new Date().toISOString(), nonce: Math.random().toString(36).slice(2) };
   const release = () => {
+    leases.delete(release);
     process.removeListener('exit', release);
     try { if (isMine(lockPath, mine)) unlinkSync(lockPath); } catch { /* already gone */ }
   };
-  const hold = () => { process.once('exit', release); return release; };
+  const hold = () => {
+    if (pid === process.pid) leases.set(release, { path: resolve(lockPath), mine });
+    process.once('exit', release);
+    return release;
+  };
   const holderNow = () => lockHolder(runDir, { file, unreadableStaleMs });
   const locked = () => new RunLockedError(holderNow() ?? { pid: '?', host: '?', at: '?' }, lockPath);
   let fd;

@@ -65,7 +65,7 @@ const ORIG = JSON.stringify(SWAPPED);
 const ALL_FLAGGED = [1, 2, 3];
 const withRows = rows => JSON.stringify({ ...SWAPPED, criteria: rows });
 const CHECK_CASES = [
-  ['takes a row\'s criterion text set to the exact criterion at its position', withRows([row(C[0]), SWAPPED.criteria[1], SWAPPED.criteria[2]]), { ok: true, changed: [1] }],
+  ['refuses an unverified retyping, even if the replacement is exact', withRows([row(C[0]), SWAPPED.criteria[1], SWAPPED.criteria[2]]), false],
   ['takes no change at all (a decline)', ORIG, { ok: true, changed: [] }],
   ['refuses a changed verdict', withRows([row(C[0], 'FAILED'), SWAPPED.criteria[1], SWAPPED.criteria[2]]), false],
   ['refuses changed evidence', withRows([{ ...row(C[0]), evidence: 'Other evidence.' }, SWAPPED.criteria[1], SWAPPED.criteria[2]]), false],
@@ -85,8 +85,10 @@ for (const [i, [name, repaired, expected]] of CHECK_CASES.entries()) {
 }
 test('T-2j acceptanceFor picks the table check for a table pause', async () => {
   const N = await import('../src/near-json.js');
-  // criterion 1's exact text restored in row 1: the table check takes it, the punctuation check would refuse it (words changed), so this tells the two apart
-  assert.equal(typeof N.acceptanceFor === 'function' ? N.acceptanceFor({ kind: 'table_rows', criteria: C, rows: ALL_FLAGGED }, ORIG, withRows([row(C[0]), SWAPPED.criteria[1], SWAPPED.criteria[2]])).ok : null, true);
+  const numbered = withRows([row('C1'), SWAPPED.criteria[1], SWAPPED.criteria[2]]);
+  const canonical = withRows([row(C[0]), SWAPPED.criteria[1], SWAPPED.criteria[2]]);
+  // An old pause that named a valid ID can still be resolved to the exact text. No retyping on faith.
+  assert.deepEqual(N.acceptanceFor({ kind: 'table_rows', criteria: C, rows: ALL_FLAGGED }, numbered, canonical), { ok: true, changed: [1] });
 });
 // 4 Nov 2026 (C&C's review of unit 6): a table pause record with no rows list, or an empty one, refuses every answer, a decline included (fail closed: the marker sits in a project-writable file).
 test('T-2l a table pause record with no rows list refuses even a decline', async () => {
@@ -102,19 +104,19 @@ test('T-2k acceptanceFor keeps the punctuation check for a near-JSON pause', asy
   assert.equal(typeof N.acceptanceFor === 'function' ? N.acceptanceFor({ kind: 'near_json' }, '{"a": [1}', '{"a": [1]}').ok : null, true);
 });
 
-test('T-3 a decline (the original written back unchanged) is taken and read as before: no second pause, the seat is re-asked as today and its full table counts', async () => {
+test('T-3 a decline is taken once, leaving a mismatched sign-off unresolved without buying another call', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'table-decline-'));
   await withStub(n => JSON.stringify(n === 1 ? SWAPPED : EXACT), async calls => {
     const first = await sitting(dir);
     const firstKind = first instanceof ExternalPause ? first.repair?.kind : null;
     if (firstKind === 'table_rows') { pauseOnDisk(dir, first); writeFileSync(join(dir, `${LABEL}.md`), first.repair.original); }
     const second = firstKind === 'table_rows' ? await sitting(dir) : null;
-    assert.deepEqual({ firstKind, secondPaused: second instanceof ExternalPause, passed: second?.passed ?? null, calls: calls.length }, { firstKind: 'table_rows', secondPaused: false, passed: true, calls: 2 });
+    assert.deepEqual({ firstKind, secondPaused: second instanceof ExternalPause, passed: second?.passed ?? null, calls: calls.length }, { firstKind: 'table_rows', secondPaused: false, passed: false, calls: 1 });
   });
 });
 
-test('T-4 a repair (a short paraphrase given its criterion\'s exact text) is taken: the sign-off counts with no re-ask and the run passes', async () => {
-  // row 2 is too short to be placed by position ("Owner, date": under 12 characters) and still asks what criterion 2 asks; the handler restores criterion 2's exact text in that row and changes nothing else
+// Item 194 supersedes position as authority for a sign-off (formerly T-4 accepted a paraphrase).
+test('T-4 a short ambiguous paraphrase cannot be made authoritative through a hand-written table repair', async () => {
   const PARAPHRASED = { meets: true, criteria: [row(retype(C[0])), row('Owner, date'), row(retype(C[2]))], failures: [], verdict_line: 'All criteria met.' };
   const dir = mkdtempSync(join(tmpdir(), 'table-repair-'));
   await withStub(() => JSON.stringify(PARAPHRASED), async calls => {
@@ -122,7 +124,9 @@ test('T-4 a repair (a short paraphrase given its criterion\'s exact text) is tak
     const firstKind = first instanceof ExternalPause ? first.repair?.kind : null;
     if (firstKind === 'table_rows') { pauseOnDisk(dir, first); writeFileSync(join(dir, `${LABEL}.md`), JSON.stringify({ ...PARAPHRASED, criteria: [PARAPHRASED.criteria[0], row(C[1]), PARAPHRASED.criteria[2]] })); }
     const second = firstKind === 'table_rows' ? await sitting(dir) : null;
-    assert.deepEqual({ firstKind, passed: second?.passed ?? null, calls: calls.length }, { firstKind: 'table_rows', passed: true, calls: 1 });
+    assert.deepEqual({ firstKind, passed: second?.passed ?? null, calls: calls.length }, { firstKind: 'table_rows', passed: null, calls: 1 });
+    assert.ok(second instanceof ExternalPause);
+    assert.match(second.repair.refusal, /row 2/);
   });
 });
 
@@ -152,4 +156,43 @@ test('T-6 a hand-written repair that changes a row the pause did not flag is ref
   });
   // CHANGED ACCEPTED TEST (0.8.4 apply, recorded state): OLD: `...names only rows 1, 3, the criteria the table left without a row`. NEW: `...names only rows 1, 3, where the row's words did not fit the criterion at that position` (K5). WHY: the reviewed refusal of src/near-json.js:87.
   assert.equal(JSON.parse(readFileSync(join(dir, `${LABEL}.repair.json`), 'utf8')).refusal, "row 2's criterion text may not change: this pause names only rows 1, 3, where the row's words did not fit the criterion at that position");
+});
+
+test('a table repair cannot restore a verdict on a contrary requirement or an explicit different id', async () => {
+  const { acceptanceFor } = await import('../src/near-json.js');
+  const reply = criterion => JSON.stringify({ ...EXACT, criteria: [row(criterion)] });
+  for (const [criterion, other] of [
+    ['Never send private drafts to the public board', 'Send private drafts to the public board'],
+    ['The service permits a maximum of 20', 'The service permits a maximum of 2'],
+    ['The rate is at most three per hour', 'The rate is at least three per hour'],
+    ['Only allow the administrator to publish', 'C2. Only allow the administrator to publish'],
+  ]) {
+    const marker = { kind: 'table_rows', rows: [1], criteria: [criterion] };
+    const original = reply(other);
+    assert.deepEqual(acceptanceFor(marker, original, original), { ok: true, changed: [] });
+    assert.equal(acceptanceFor(marker, original, reply(criterion)).ok, false, other);
+  }
+});
+
+test('restoring an old numbered row does not make a contradiction authoritative on replay', async () => {
+  const { acceptRepair } = await import('../src/near-json.js');
+  const C1 = 'Allow at most 3 retries and 30 seconds';
+  for (const [source,canRead] of [['C1: Allow at most 30 retries and 3 seconds', false], ['C1', true]]) {
+    const dir = mkdtempSync(join(tmpdir(), 'old-repair-'));
+    const original = JSON.stringify({ ...EXACT, criteria: [row(source)] });
+    const text = JSON.stringify({ ...EXACT, criteria: [row(C1)] });
+    const path = join(dir, LABEL + '.md');
+    writeFileSync(path, original);
+    const usage = JSON.stringify({ usd: 0.01, promptHash: 'first', inputsFingerprint: FP });
+    writeFileSync(join(dir, LABEL + '.usage.json'), usage);
+    setAsideOriginal({ runDir: dir, label: LABEL, promptHash: 'first', fingerprint: FP, kind: 'table_rows', criteria: [C1], rows: [1] });
+    writeFileSync(path, text);
+    acceptRepair(dir, LABEL);
+    const cache = makeStageCache({ dir, fingerprint: FP });
+    if (canRead) assert.equal(cache.get(LABEL, 'first').text, text);
+    else assert.throws(() => cache.get(LABEL, 'first'), { code: 'UNBOUND_TABLE_REPAIR', controlFlow: true });
+    assert.equal(readFileSync(path, 'utf8'), text);
+    assert.equal(readFileSync(join(dir, 'originals', LABEL + '.1.md'), 'utf8'), original);
+    assert.equal(readFileSync(join(dir, LABEL + '.usage.json'), 'utf8'), usage);
+  }
 });

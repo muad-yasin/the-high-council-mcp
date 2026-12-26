@@ -82,6 +82,22 @@ test('stopState and partialBanner: a signed-off run has no banner; every other e
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('171: a partial draft gets its own information checks without rewriting its report or claiming sign-off', () => {
+  const partial = JSON.stringify({ criteria: CRITERIA });
+  const dir = workspace({ files: {
+    'build.md': '# Plan\n\n## 1. Cache\n\nThe cache lives in src/cache.js and expires after version 2.4.\n',
+    'report-partial.json': partial,
+    'WARNINGS.md': '# Warnings\n\n- prior finding\n',
+  } });
+  const rd = join(dir, 'runs', RUN);
+  const r = run(dir, ['--from-run', join('runs', RUN)]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(readFileSync(join(rd, 'WARNINGS.md'), 'utf8'), /- prior finding\n[\s\S]*- claim_unmarked: .*src\/cache\.js/);
+  assert.equal(readFileSync(join(rd, 'report-partial.json'), 'utf8'), partial);
+  assert.equal(existsSync(join(rd, 'report.json')), false);
+  assert.match(readFileSync(join(rd, 'HANDOFF.md'), 'utf8'), /Not a signed-off plan/);
+});
+
 test('a run stopped at the cap gets a HANDOFF.md with the banner, the model text and the criteria lock; a second call never overwrites it', () => {
   const dir = workspace({ files: { 'build.md': BUILD, 'criteria.md': CRIT_FILE, 'STOPPED-budget.json': JSON.stringify({ stoppedAt: 'critique-1' }) } });
   try {

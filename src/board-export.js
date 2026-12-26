@@ -8,6 +8,17 @@ import { holdsLayerWords } from './decision-records.js';
 const esc = s => String(s ?? '')
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
+// The ordinary exporter expects a raw report and its private stage roster.
+// A controlled publication exports only the cleared, escaped owner copies.
+export function renderOwnerBoard(view) {
+  const board = view.files['BOARD.md'];
+  if (!board) throw new Error('Missing board');
+  const sections = [view.summary(), board, view.files['DISCOVERIES.md']].filter(Boolean);
+  return '<!doctype html><meta charset="utf-8"><title>' + esc(view.data.run) + '</title>'
+    + '<style>body{margin:3rem auto;max-width:76ch}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style>'
+    + sections.map(text => '<pre>' + esc(text) + '</pre>').join('<hr>');
+}
+
 function proposalSection(p, posts, replies) {
   const on = posts.filter(x => x.on === p.id);
   const re = replies.filter(r => r.id === p.id);

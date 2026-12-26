@@ -11,27 +11,50 @@
 //                             `paid` is the paid call's usage record, which stays at its label; invoke() counts it once and pauses again instead of paying for the stage twice). get() checks a repair that has
 //                             arrived against the original (repairAcceptance); taken, the marker and the NEEDS file move into originals/ and the stage is an ordinary one; refused, it is kept in originals/ with its reason.
 //     repaired(label, promptHash)   3 Nov 2026: true when originals/ holds an accepted repair of this stage for this prompt: the pause triggers read it, so a repaired stage never pauses twice.
+import { receiptCache } from './stage-receipt.js';
+import { isDeepStrictEqual as same } from 'node:util';
+import { digest, readRoute, requireRoute } from './route-store.js';
+import { promptSha256Of } from './cache-integrity.js';
+import { submissionProblem } from './run-files.js';
 import { keptLineOf, keptRouteLineOf, textHashOf } from './stale-guard.js';   // 0.8.4 T14
 import { billedFieldsOf, discardedFieldOf } from './billed-facts.js';
 import { foldProviderReportedInto } from './provider-reported.js';
 import { foldCountedInto } from './counted-spend.js';
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { countEarlierSpend } from './chain.js';
+import { countSavedStage } from './chain.js';
 import { endpointNameOf } from './providers.js';
 import { foldUnreplayedInto } from './unreplayed.js';
 import { archiveSuperseded, supersededSpendOf, supersededStagesOf, SUPERSEDED_DIR } from './superseded.js';
-import { acceptRepair, acceptedRepairOf, acceptanceFor, finishMove, originalOf, releaseRepairMarker, repairMarkerOf, setAsideOriginal } from './near-json.js';
+import { acceptRepair, acceptedRepairOf, acceptanceFor, checkTableHistory, finishMove, originalOf, releaseRepairMarker, repairMarkerOf, setAsideOriginal } from './near-json.js';
 import { personaUsageFields } from './persona-record.js';
 import { basisField } from './counted-bases.js';
 
 const SUPERSEDED_HINT = (label, n) => n ? `superseded/${label}.${n}.*` : '(no files)';
 
 // 0.8.4 T14: `wording` = { sitting: () => this sitting's number or null } from the main run's CLI (null elsewhere: the hooks below then write nothing).
-export function makeStageCache({ dir, fingerprint, unverified = [], wording = null }) {
+// Private runs never fall through to a label match in a mutable file. A
+// reply and its paid attempt must still belong to this exact sealed view.
+export function checkProposalReplay(step, packet, frame, fingerprint) {
+  if (!step) return;
+  const { execution, decision } = step;
+  const prompt = execution.prompt;
+  requireRoute(prompt && prompt.system === packet.system && prompt.user === packet.user
+    && decision.packet.hash === promptSha256Of(packet.system, packet.user)
+    && decision.packet.fingerprint === fingerprint && same(execution.frame, frame)
+    && decision.packet.frame === digest(frame), 'Changed replay');
+}
+
+export function makeStageCache({ dir, fingerprint, unverified = [], wording = null, resume, recoveredStages }) {
+  const receipts = receiptCache(dir, fingerprint, resume);
   return {
-    get: label => {
+    ...(receipts.beforeSend && { beforeSend: receipts.beforeSend }),
+    get: (label, promptHash = null) => {
+      const sealed = receipts.get(label, promptHash);
+      if (sealed !== undefined) return sealed;
       const t = join(dir, `${label}.md`);
+      const issue = submissionProblem(dir, label);
+      if (issue) throw new Error(issue);
       const marker = repairMarkerOf(dir, label);
       if (marker?.accepted) acceptRepair(dir, label, marker);   // an acceptance cut short by a crash (marker rewritten as accepted, not yet moved): finished here
       else if (marker) finishMove(dir, label, marker);   // a pause cut short by a crash (marker written, reply still in place): finished here, never a call
@@ -45,15 +68,14 @@ export function makeStageCache({ dir, fingerprint, unverified = [], wording = nu
         // the re-run overwrote the orphan, so a resumed run counted ONE payment for two calls. If the move fails the stage is NOT run again (a refusal naming the file), never a path to a lower total.
         if (existsSync(join(dir, `${label}.usage.json`))) {
           let n;
-          let orphanUsd = 0;
+          let orphanUsd = 0, record;
           let orphanCap;   // unit 4c1 (DUALCAP): the cap the orphan's record names, so the resume counts it in that cap (undefined: the run total only)
-          try { const o = JSON.parse(readFileSync(join(dir, `${label}.usage.json`), 'utf8')); orphanUsd = Number(o.usd); if (typeof o.capName === 'string' && o.capName) orphanCap = o.capName; } catch { /* unreadable: kept anyway, counted as 0 here (the file itself is what the spend readers judge) */ }
+          try { const o = JSON.parse(readFileSync(join(dir, `${label}.usage.json`), 'utf8')); record = o; orphanUsd = Number(o.usd); if (typeof o.capName === 'string' && o.capName) orphanCap = o.capName; } catch { /* unreadable: kept anyway, counted as 0 here (the file itself is what the spend readers judge) */ }
           try { n = archiveSuperseded(dir, label); } catch (err) {
             throw Object.assign(new Error(`${join(dir, `${label}.usage.json`)} holds a payment whose text never landed, and it could not be set aside (${err?.code || err?.message}); stage "${label}" was not run again, so that payment cannot be lost. Fix the folder and resume again.`), { controlFlow: true });
           }
-          // ORDERING (backend rule 7): the archive updates the LIVE budget, here, at the moment the file moves. The start-time countEarlierSpend of superseded/ (above, before any stage) ran before this file was there and the stage is
-          // not replayed, so without this line the cap of the resume itself would stay low; a stale stage gets the same treatment from invoke() at its invalidate. Counted once: report.json's totals read superseded/ at the end.
-          countEarlierSpend(Number.isFinite(orphanUsd) && orphanUsd > 0 ? orphanUsd : 0, orphanCap);
+          // Count it here if the sitting did not already restore this exact payment.
+          countSavedStage(label, record, Number.isFinite(orphanUsd) && orphanUsd > 0 ? orphanUsd : 0, orphanCap);
           appendFileSync(join(dir, 'WARNINGS.md'), `- cache_orphan: stage "${label}" had a cost record and no text (the process ended between the two writes); its first payment is kept as ${SUPERSEDED_HINT(label, n)}\n`);
         }
         return null;
@@ -70,10 +92,18 @@ export function makeStageCache({ dir, fingerprint, unverified = [], wording = nu
         }
       }
       const staleInputs = !!u.inputsFingerprint && u.inputsFingerprint !== fingerprint;
+      if (recoveredStages?.has(label) && (staleInputs || (promptHash && u.promptHash !== promptHash))) {
+        throw new Error(`The recovered answer for ${label} was for a different request. Keep the original and check the run inputs.`);
+      }
       const text = readFileSync(t, 'utf8');
+      const changed = submissionProblem(dir, label, { text, usage: u });
+      if (changed) throw new Error(changed);
       if (repair) {
         // The answer to a repair request: taken only if it reads word for word like the original (JSON punctuation and white space left out). Otherwise it is kept in originals/ (numbered, nothing deleted), the request stays, and the reason is written into the marker for the next NEEDS file.
         const original = originalOf(dir, repair);
+        if (u.writtenBy?.text && (original === null || textHashOf(original) !== u.writtenBy.text)) {
+          throw new Error('The original reply does not match the saved payment. Keep both files and check the originals folder.');
+        }
         const verdict = original === null ? { ok: false, why: 'the original reply could not be read from originals/' } : acceptanceFor(repair, original, text);   // the check of this pause's kind (punctuation, or a table's criterion texts)
         if (!verdict.ok) {
           console.log(`  CACHE: the repair of stage "${label}" was not taken - ${verdict.why}. It is kept in originals/ and the request stays.`);
@@ -84,25 +114,30 @@ export function makeStageCache({ dir, fingerprint, unverified = [], wording = nu
       }
       // 3 Nov 2026 (owner: no trace of a repair in THC's record): a repaired stage is an ordinary stage. Its text is the repaired reply; its usage record is the PAID call's (provider, model, usd, prompt hash, reservation id),
       // so the replay counts the paid call once, at its label, under its real provider, and cacheVerdict checks the prompt hash the paid call answered. (c513ea4c replayed it as provider external, usd 0: a trace in stages[].)
-      return { text, ...u, staleInputs, fromDisk: true };
+      if (!staleInputs && label.startsWith('panel-')) checkTableHistory(dir, label, promptHash, text);
+      return { ...u, text, staleInputs, fromDisk: true };
     },
     awaitingRepair: (label, promptHash = null) => {
+      const waiting = receipts.repair(label, promptHash, false);
+      if (waiting !== undefined) return waiting;
       const m = repairMarkerOf(dir, label);
       if (!m || m.accepted) return null;
       finishMove(dir, label, m);
       if (existsSync(join(dir, `${label}.md`))) return null;
-      // `paid`: the paid call's usage record, still at its label. invoke() counts it toward this sitting's budget (and its cap) once, as a replay would: the cap seed of a resume reads superseded/ and unsettled
-      // reservations only, so without this a resume before the repair would not count the call at all.
+      // Keep the paid record at its label so reopening or releasing a
+      // repair can identify the payment already restored from disk.
       let paid = null;
       try { const u = JSON.parse(readFileSync(join(dir, `${label}.usage.json`), 'utf8')); if (u && typeof u === 'object' && !Array.isArray(u)) paid = u; } catch { /* no record or unreadable: null, and invoke counts one attempt's worst case */ }
-      // The prompt this stage is asked now is not the one the paid reply answered: the request is moot. The marker moves aside and the paid reply becomes a stale answer (superseded/, with its record, read above BEFORE it
-      // moves); invoke() counts it toward this sitting once, since the cap seed ran before the move, and the stage runs live.
+      // Read before moving the original to the archive so that a
+      // changed prompt cannot lose the payment or charge it again.
       if (promptHash && m.promptHash && promptHash !== m.promptHash) { releaseRepairMarker(dir, label); return { released: true, paid }; }
       return { original: originalOf(dir, m) ?? '', refusal: m.refusal, kind: m.kind, paid, ...(m.criteria ? { criteria: m.criteria, rows: m.rows ?? [] } : {}), ...(m.kind === 'id_slip' ? { slips: m.slips ?? [], shown: m.shown ?? [] } : {}) };
     },
     // 3 Nov 2026: whether this stage was repaired (or declined) for the prompt asked now, from the accepted marker in originals/. A repaired stage is read as it is and never pauses a second time (the pause triggers ask this;
     // before, the replay's provider `external` did that job).
     repaired: (label, promptHash = null) => {
+      const done = receipts.repair(label, promptHash, true);
+      if (done !== undefined) return done;
       const a = acceptedRepairOf(dir, label);
       return !!a && (!promptHash || !a.promptHash || a.promptHash === promptHash);
     },
@@ -124,6 +159,7 @@ export function makeStageCache({ dir, fingerprint, unverified = [], wording = nu
     // 0.8.4 T14: the first time such a stage is used, the hash of the reply joins the pause's record (`<label>.prompt.json` holds writtenBy {version, sitting of the asking}, without a text because the answer did not exist), as the CLI's write-back
     // does for a stage that went through invoke(); a later sitting then sees a hand edit of the used answer. Nothing is written in a sitting with no stamp, when the record has no writtenBy (asked before this version) or when it already holds a text.
     stampUse: (label, text) => {
+      if (receipts.holds(label)) return;
       if (!wording?.sitting?.()) return;
       const f = join(dir, `${label}.prompt.json`);
       try {
@@ -134,6 +170,8 @@ export function makeStageCache({ dir, fingerprint, unverified = [], wording = nu
       } catch { /* unreadable or not writable: the next sitting reads the record as it is (no text: no check), never an error here */ }
     },
     invalidate: (label, why, kind = 'cache_stale', data = null) => {   // 0.8.4 S4: `kind` is the class word of the WARNINGS.md line (a refused build-check answer is not a stale prompt). 0.8.4 S18: `data` (a refused build-check answer's row) is written beside the set-aside files as superseded/<label>.<n>.refusal.json, so the record is derived from the run folder (a refusal ends in a pause: no report is written)
+      requireRoute(!receipts.holds(label), 'Cannot replace pinned answer');
+      if (recoveredStages?.has(label)) throw new Error(`Cannot replace the recovered answer for ${label}. Check the saved request and inputs.`);
       const n = archiveSuperseded(dir, label);
       if (data && n !== null) { try { writeFileSync(join(dir, SUPERSEDED_DIR, `${label}.${n}.refusal.json`), JSON.stringify(data)); } catch (err) { /* FAIL OPEN on purpose: the row is a record, not a gate (an unwritable folder must never turn a refusal into an accepted answer or stop the run); the loss is visible, because the WARNINGS.md line of the refusal below stays and one more line says that its row was not written, so a row count that disagrees with WARNINGS.md can be seen */ try { appendFileSync(join(dir, 'WARNINGS.md'), `- refusal_row_lost: stage "${label}" - the row of the refusal could not be written (${String(err?.message || err).slice(0, 120)})\n`); } catch { /* the folder is unwritable */ } } }
       releaseRepairMarker(dir, label);   // a stale repaired stage ends its repair pause too (otherwise the stage would pause again against a stale original)
@@ -158,6 +196,7 @@ export const endpointField = s => { const e = endpointNameOf(s?.endpoint); retur
  */
 export function writeSideStage(dir, s, { fingerprint }) {
   if (s.cached) return;
+  requireRoute(!readRoute(dir)?.route.creative, 'Private stage cannot be exported');
   writeFileAtomic(join(dir, `${s.label}.usage.json`), JSON.stringify({
     provider: s.provider, model: s.model, usage: s.usage, usd: s.usd, ms: s.ms, inputsFingerprint: fingerprint, promptHash: s.promptHash, ...personaUsageFields(s),
     ...(Number.isFinite(s.cappedAt) ? { cappedAt: s.cappedAt } : {}), ...(s.noAnswer ? { noAnswer: s.noAnswer } : {}), ...(s.reservationId ? { reservationId: s.reservationId } : {}), ...endpointField(s), ...billedFieldsOf(s), ...discardedFieldOf(s), ...basisField(s),   // 0.8.4 unit 1: what OpenRouter says it billed and the generation id, beside usd (record only)

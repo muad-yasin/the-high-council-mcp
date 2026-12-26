@@ -12,6 +12,7 @@
 //   5. the seats are routed, then resolved.
 // PURE except for the two functions that read a .env text the caller points at; it reads no environment variable of its own (the caller passes `env`).
 import { readFileSync, existsSync } from 'node:fs';
+import { listRunFiles, readRunJson } from './run-files.js';
 import { applyEnvFile, envFilePathFor } from './env-file.js';
 import { resolveChainSeats, everySeatSlotsOf } from './chain.js';
 import { isPaidSeat } from './caps.js';
@@ -32,6 +33,44 @@ export function envTextOf(folder, pkg) {
 
 /** The route a run records: 'anthropic' | 'openrouter' | 'session'. A run whose record has none (every run written before the switch) is a direct run. */
 export const recordedRouteOf = meta => (meta?.claude_route === 'openrouter' || meta?.claude_route === 'session' ? meta.claude_route : 'anthropic');
+
+const routingMismatch = 'The saved Claude route or zero-retention setting is missing or inconsistent. Check run.json before continuing.';
+
+// An independent check of nondefaults written in the same update as the
+// settings. It cannot grant an override or act as a source of authority.
+// Keep the original format for runs that never choose either option.
+export function routeRecord(route, zero, previous = {}) {
+  if (route === 'anthropic' && !zero && !previous?.route_record) return {};
+  return { route_record: { version: 1, claude_route: route, zero_retention: zero } };
+}
+
+export function savedRoutingProblem(meta, dir, config) {
+  const saved = meta ?? {};
+  const hasRoute = Object.hasOwn(saved, 'claude_route');
+  const hasZero = Object.hasOwn(saved, 'zero_retention');
+  if ((hasRoute && !['anthropic', 'openrouter', 'session'].includes(saved.claude_route))
+      || (hasZero && typeof saved.zero_retention !== 'boolean')) return routingMismatch;
+  if (Object.hasOwn(saved, 'route_record')) {
+    const check = saved.route_record;
+    return check?.version === 1 && check.claude_route === recordedRouteOf(saved)
+      && check.zero_retention === (saved.zero_retention === true) ? null : routingMismatch;
+  }
+  // Old runs have no second copy. A previous stage can contradict a
+  // *missing* setting, but cannot select one. An explicit switch back to
+  // direct or off writes the corresponding field, even on older runs.
+  if (!dir || !config || (hasRoute && hasZero)) return null;
+  const session = !hasRoute && applySessionRoute(config);
+  const checkRoute = session && (session.converted.length || session.unmapped.length);
+  const checkZero = !hasZero && everySeatSlotsOf(config).some(({ seat }) => isPaidSeat(seat));
+  if (!checkRoute && !checkZero) return null;
+  for (const name of listRunFiles(dir)) {
+    if (!/\.(?:usage|prompt)\.json$/.test(name)) continue;
+    const stamp = readRunJson(dir, name)?.writtenBy;
+    if (checkRoute && (stamp?.route === 'session' || stamp?.route === 'openrouter')) return routingMismatch;
+    if (checkZero && stamp?.zero_retention === true) return routingMismatch;
+  }
+  return null;
+}
 
 /** The seats of a resolved chain that still bill (a provider that is not mock, external or local): [{ role, provider }]. A session run names them where the money is approved. */
 export const stillBillingOf = config => everySeatSlotsOf(config).filter(x => isPaidSeat(x.seat)).map(x => ({ role: x.role, provider: x.seat.provider }));

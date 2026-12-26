@@ -138,7 +138,12 @@ export function unverifiedMarkers(plan) {
     if (kind !== 'text') continue;
     const text = raw.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '').trim();
     if (!text || /^[|:\s-]+$/.test(text)) continue;
-    for (const s of sentencesOf(text)) for (const m of s.markers) if (m.kind === 'UNVERIFIED') out.push({ section, line, claim: s.bare.replace(/\s+/g, ' ').replace(/\s+([.!?])/g, '$1').trim(), body: m.body });
+    // The writer's literal vocabulary example is a key. Filter the one
+    // marker, never the line or an arbitrary bracketed project name.
+    for (const s of sentencesOf(text)) for (const m of s.markers) {
+      if (m.kind !== 'UNVERIFIED' || /^<the one reading that would settle it>$/i.test(m.body)) continue;
+      out.push({ section, line, claim: s.bare.replace(/\s+/g, ' ').replace(/\s+([.!?])/g, '$1').trim(), body: m.body });
+    }
   }
   return out;
 }

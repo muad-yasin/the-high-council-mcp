@@ -6,10 +6,14 @@
 //   PORT=9000 npm run ui
 import { createServer } from 'node:http';
 import { readFileSync, readdirSync, existsSync, statSync, realpathSync } from 'node:fs';
+import { projectedNames, projectedFile } from '../stage-view.js';
+import { hasRoute, readRoute } from '../route-store.js';
 import { join, dirname, resolve, extname, relative, isAbsolute, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseSections, compareDrafts, parseLedger, words } from './parse.js';
 import { RUN_FOLDER } from '../run-status.js';
+import { readRunFile } from '../run-files.js';
+import { publicRunFile } from '../atomic-publication.js';
 import { verdictHeadline } from '../verdict-headline.js';
 import { createGuard, SECURITY_HEADERS, refusalBody } from './guard.js';
 import { agreedOf } from '../ending-matrix.js';   // 0.8.4 D1
@@ -52,7 +56,7 @@ function listRuns() {
 // files themselves: the stage labels are `revise-<N>` and `revise-<N>-full`, and every stage also
 // leaves `<label>.usage.json` / `<label>.prompt.json` beside its .md, which are not drafts.
 function draftFiles(dir) {
-  const names = readdirSync(dir);
+  const names = projectedNames(dir, readdirSync(dir).filter(publicRunFile));
   const order = n => {
     if (n === 'build.md') return 0;
     if (n === 'final.md') return Infinity;
@@ -72,6 +76,7 @@ function runDir(id) {
     const real = realpathSync(join(runsDir, id));
     const rel = relative(realpathSync(runsDir), real);
     if (!rel || rel.startsWith('..') || isAbsolute(rel) || rel.includes(sep)) return null;
+    if (hasRoute(real)) return null;
     return statSync(real).isDirectory() ? real : null;
   } catch { return null; }
 }
@@ -80,15 +85,20 @@ function runDetail(id) {
   const dir = runDir(id);
   if (!dir) return null;
   const report = readJson(join(dir, 'report.json'));
-  const files = readdirSync(dir).sort();
+  const files = projectedNames(dir, readdirSync(dir).filter(publicRunFile)).sort();
+  const record = readRoute(dir);
+  const stageText = name => {
+    const view = projectedFile(record, name);
+    return view ? view.text ?? null : readRunFile(dir, name).text ?? null;
+  };
   const drafts = draftFiles(dir).map(name => {
-    const text = readText(join(dir, name)) || '';
+    const text = stageText(name) || '';
     return { label: name.replace(/\.md$/, ''), name, words: words(text), tree: parseSections(text) };
   });
   const deliverable = readText(join(dir, 'deliverable.md'));
   const ledgerFile = readText(join(dir, 'scope-ledger.md'));   // the Scope ledger kept apart from the plan (src/scope-ledger.js); absent in older runs
   const texts = {};
-  for (const f of files) if (f.endsWith('.md') || f === 'run.log') texts[f] = readText(join(dir, f));
+  for (const f of files) if (f.endsWith('.md') || f === 'run.log') texts[f] = stageText(f);
   // Panel verdicts per round, from the saved critic replies.
   const panels = {};
   const stageRecords = new Map(((report || readJson(join(dir, 'report-partial.json')))?.stages || []).filter(x => x && typeof x.label === 'string').map(x => [x.label, x]));

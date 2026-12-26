@@ -15,6 +15,7 @@
 //
 // The counted amount of every record is THC's OWN figure (`usd`). OpenRouter's reported figure is recorded beside it and counted nowhere (his 03 and 04 Nov 2026 pick; plan A F3 (c) is superseded): `countedAmountOf` is the one place
 // that rule lives.
+import { stageUsageFiles } from './stage-view.js';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { usdFigure } from './usd-figure.js';
@@ -30,11 +31,20 @@ export function countedAmountOf(rec) {
   return isRecord(rec) ? usdFigure(rec.usd) : null;
 }
 
-function fileRecords(runDir) {
+function fileRecords(runDir, lines) {
+  const managed = new Map();
+  for (const row of lines) if (row.candidate === true && /^a-[a-f0-9]{32}$/.test(row.id)) managed.set(row.id, row.usd);
   const out = [];
-  const add = (source, file, path) => {
-    const rec = readRecord(path);
+  const add = (source, file, path, rec = readRecord(path)) => {
     const usd = countedAmountOf(rec);
+    if (rec?.kind !== 'waste' && managed.has(rec?.reservationId)) {
+      // A stale mirror cannot replace a receipt or clear a reservation.
+      // Keep any excess as an unresolved figure until reconciled.
+      const amount = managed.get(rec.reservationId);
+      if (usd === null || usd > amount) out.push({ source, file, label: file,
+        usd: usd === null ? 0 : usd - amount, unknown: true, basis: null, capName: rec.capName });
+      return;
+    }
     out.push({
       source, file, label: file.replace(/\.usage\.json$/, ''), usd: usd ?? 0, unknown: usd === null,
       basis: isBasis(rec?.basis) ? rec.basis : null,
@@ -43,7 +53,7 @@ function fileRecords(runDir) {
       ...(rec?.kind === 'waste' ? { kind: 'waste' } : {}),
     });
   };
-  try { for (const f of readdirSync(runDir)) if (f.endsWith('.usage.json')) add('stage', f, join(runDir, f)); } catch { /* an unreadable folder counts what was read */ }
+  for (const [file, rec] of stageUsageFiles(runDir, { optional: true })) add('stage', file, null, rec);
   const sup = join(runDir, SUPERSEDED);
   try {
     if (existsSync(sup)) {
@@ -74,11 +84,10 @@ function carriedIds(files, lines) {
  * An unsettled reservation is never reconciled (CLAUDE.md "The one recorded figure"; C&C's ruling, Mini-C&C R398): a call that has BOTH an unsettled reservation and a file carrying its id counts ONCE, at the WORST CASE (the larger of the
  * reservation and the file), in every reader, and the whole of it is an estimate (`reserved_unsettled`). The file's own amount is in the files' sum; the record here is the rest of the worst case, so the folder holds max(worst, file).
  */
-function analyse(runDir, files) {
-  const lines = reservationLinesOf(runDir);
+function analyse(runDir, files, lines = reservationLinesOf(runDir)) {
   const unsettledCarried = new Set();
   if (!lines.length) return { records: [], unsettledCarried };
-  files = files ?? fileRecords(runDir);
+  files = files ?? fileRecords(runDir, lines);
   const carried = carriedIds(files, lines);
   const fileUsdById = new Map();
   for (const r of files) if (r.reservationId && r.kind !== 'waste') fileUsdById.set(r.reservationId, (fileUsdById.get(r.reservationId) ?? 0) + r.usd);
@@ -100,7 +109,7 @@ function analyse(runDir, files) {
     if (carried.has(id) || !Number.isFinite(s.usd) || !(s.usd > 0)) continue;
     const r = reserved.get(id);   // the settled line carries only the figure: the label and the cap name come from its reserved line
     if (!r) continue;   // 0.8.4 unit 6 (D11, C&C): a settled line whose reserved line is not in the folder is damage (a call is reserved before it is sent), not a call to count; tree accounting blocks it (settled_without_reserved) and the tree's own mirror holds the reservation
-    if (labelsWithoutId.has(r.label)) continue;
+    if (!r.candidate && labelsWithoutId.has(r.label)) continue;
     if (s.outcome !== 'recorded' && s.outcome !== 'billed_unreadable') continue;
     records.push({ source: 'settled', label: r?.label ?? '', usd: s.usd, basis: isBasis(s.basis) ? s.basis : (s.outcome === 'recorded' ? 'token_priced' : 'worst_case'), reservationId: id, ...(typeof r?.capName === 'string' && r.capName ? { capName: r.capName } : {}) });
   }
@@ -111,8 +120,9 @@ export const reservationRecordsOf = (runDir, files = null) => analyse(runDir, fi
 
 /** Every counted record of the folder: the files, then the reservation-file records. Never throws. */
 export function countedRecordsOf(runDir) {
-  const files = fileRecords(runDir);
-  const { records, unsettledCarried } = analyse(runDir, files);
+  const lines = reservationLinesOf(runDir);
+  const files = fileRecords(runDir, lines);
+  const { records, unsettledCarried } = analyse(runDir, files, lines);
   // a file whose reservation was never settled is part of an estimate, whatever it names (the call counts at the larger of the two)
   const marked = files.map(r => (r.reservationId && r.kind !== 'waste' && unsettledCarried.has(r.reservationId) ? { ...r, basis: 'reserved_unsettled' } : r));
   return [...marked, ...records];

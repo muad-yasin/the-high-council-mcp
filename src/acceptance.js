@@ -2,6 +2,7 @@
 // nothing agreed (the ending word, the banner and the open objections are untouched; only the Status clamp lifts). The gate ledger is the authority (kind `acceptance`, src/gate.js); report.json gets a derived `acceptance` entry and HANDOFF.md
 // gets one line under the banner and its Status back. This file is the PURE half: the open objections, the text the acceptor is shown, who may accept, the line, and its splice. No model, no file, no clock.
 import { claimText } from './roles.js';
+import { reviewRows } from './review-record.js';
 import { neutralise } from './handoff-contract-text.js';
 import { isHardStop, isPersonStop } from './overseer-rounds.js';
 import { clampStatus, liftStatus } from './handoff-status.js';
@@ -20,14 +21,40 @@ export function acceptanceReasonProblem(text) {
   return null;
 }
 
+// A cut panel can leave named objections even though the round never voted.
+// On older records the count may be the only trace. The previous critique
+// cannot supply the missing names. Refuse rather than binding a wrong list.
+function atCut(report) {
+  const signed = report?.signed_text;
+  if (report?.dispute || signed?.review) return null;
+  const rows = signed?.open_at_finish;
+  const cut = Array.isArray(report?.panelVerdicts) && report.panelVerdicts.some(v => v?.cut === true);
+  if (!cut) return rows === undefined ? null : false;
+  const count = signed?.open_objections;
+  if (count === 0 && rows === undefined) return [];
+  if (!Array.isArray(rows) || rows.length !== count) return false;
+  const ids = new Set();
+  for (const row of rows) {
+    if (typeof row?.id !== 'string' || !/^O-[0-9a-f]{8}(?:#r?\d+)?$/.test(row.id) || ids.has(row.id)
+      || typeof row.criterion !== 'string' || !row.criterion.trim()
+      || (row.lab != null && typeof row.lab !== 'string') || (row.problem != null && typeof row.problem !== 'string')) return false;
+    ids.add(row.id);
+  }
+  return rows;
+}
+
+const INCOMPLETE_REVIEW = 'Unsupported or incomplete closing review';
+
 /**
- * What stands open at the end of a finished run, from its report: the dispute record's open objections that the final read did not close (else the last critique's failures), and the late findings the run still carries (`late_findings[]`, never
+ * What stands open at the end of a finished run, from its report: the dispute record's open objections that the final read did not close (else the cut's closing list or the last completed critique), and the late findings the run still carries (`late_findings[]`, never
  * debated, found where no round follows to debate them; a row marked `dropped_after_check` is no longer carried and is not listed). -> [{ id, lab, criterion, problem, late? }] sorted by id, one per id; `late: true` marks a late finding.
  * An entry with no id cannot be named and is not listed.
  */
 export function openObjectionsOf(report) {
   const fromDispute = Array.isArray(report?.dispute?.open_objections) ? report.dispute.open_objections.filter(o => o && o.closed_by !== 'final_read') : null;
-  const rows = fromDispute ?? (Array.isArray(report?.lastCritique?.failures) ? report.lastCritique.failures : []);
+  const cut = atCut(report);
+  if (cut === false) throw new Error(INCOMPLETE_REVIEW);
+  const rows = reviewRows(report) ?? fromDispute ?? cut ?? (Array.isArray(report?.lastCritique?.failures) ? report.lastCritique.failures : []);
   const late = standingLateOf(report?.late_findings);   // 0.8.4 round 1, the A7 fix: the one filter (src/ending-matrix.js), the one the finish-at-once reasons read
   const lateIds = new Set(late.map(l => l?.id));   // marked by membership, so an L- id that another list also names keeps its mark whichever list is read first
   const seen = new Map();
@@ -55,15 +82,19 @@ export function acceptanceQuoteText({ runId, report, objections }) {
  */
 export const PERSON_STOP_KINDS = Object.freeze(['secret_pause', 'budget_stop']);   // a scan hit and the spending limit: the person's stops, as stop_decide's own description says
 export function sessionMayAccept({ report, meta }) {
-  if (PERSON_STOP_KINDS.includes(report?.stop?.kind) || (report?.spending_finish && typeof report.spending_finish === 'object')) return { ok: false, why: 'person_stop', message: 'this run was finished at a scan hit or at the spending limit, which are the person\'s stops, so accepting this plan is the person\'s.' };   // A-DRAFT
+  if (PERSON_STOP_KINDS.includes(report?.stop?.kind) || PERSON_STOP_KINDS.includes(report?.stop_kind) || (report?.spending_finish && typeof report.spending_finish === 'object')) return { ok: false, why: 'person_stop', message: 'this run was finished at a scan hit or at the spending limit, which are the person\'s stops, so accepting this plan is the person\'s.' };   // A-DRAFT
   if (Array.isArray(report?.raises) && report.raises.length) return { ok: false, why: 'person_stop', message: 'the person raised the spending limit of this run, so accepting this plan is the person\'s.' };   // A-DRAFT
   if ((Array.isArray(meta?.conflictChoices) && meta.conflictChoices.length) || (Array.isArray(meta?.seatChoices) && meta.seatChoices.length)) return { ok: false, why: 'person_stop', message: 'a conflict between objections or a silent seat was decided at the terminal, so accepting this plan is the person\'s.' };   // A-DRAFT
   if (isHardStop(report?.stop)) return { ok: false, why: 'hard_stop', message: 'a stop after seven or more overseer rounds is the person\'s alone, so accepting this plan is the person\'s too.' };   // A-DRAFT
   if (isPersonStop(report?.stop) && report.stop.kind !== 'owner_pause') return { ok: false, why: 'hard_stop', message: 'a stop at the round limit the person typed is the person\'s alone, so accepting this plan is the person\'s too.' };   // A-DRAFT (LAD-P2; 0.8.4, C&C 10 Nov: the ladder run\'s typed-limit stop, at every N)
   const choices = Array.isArray(meta?.roundChoices) ? meta.roundChoices : [];
   // A relayed choice is the person's: this extends the plan A D2 rule above (when the person answered a stop, the person accepts) to an answer the person gave through the session. Accept exists only for a run that did not end agreed, so the handler's agreed ending is not touched.
-  if (choices.some(c => c && typeof c === 'object' && c.relayed === true)) return { ok: false, why: 'person_stop', message: 'a stop of this run was answered with the person\'s own words, relayed by the handling session, so accepting this plan is the person\'s.' };   // A-DRAFT (LAD-P3; 0.8.4)
-  if (choices.some(c => c && typeof c === 'object' && c.channel !== 'session')) return { ok: false, why: 'person_stop', message: 'a stop of this run was answered at the terminal, so accepting this plan is the person\'s.' };   // A-DRAFT
+  // A pause may have been settled just before a crash, without a
+  // roundChoices copy. A finish at that pause is always the person's.
+  const ownerFinish = report?.stop?.kind === 'owner_pause' || report?.stop_kind === 'owner_pause'
+    || (Array.isArray(report?.pauses) && report.pauses.some(p => p?.finished));
+  if (report?.stop?.relayed === true || choices.some(c => c && typeof c === 'object' && c.relayed === true)) return { ok: false, why: 'person_stop', message: 'a stop of this run was answered with the person\'s own words, relayed by the handling session, so accepting this plan is the person\'s.' };   // A-DRAFT (LAD-P3; 0.8.4)
+  if (ownerFinish || choices.some(c => c && typeof c === 'object' && c.channel !== 'session')) return { ok: false, why: 'person_stop', message: 'a stop of this run was answered at the terminal, so accepting this plan is the person\'s.' };   // A-DRAFT
   if (report?.delivered_text?.same_as_signed !== true) return { ok: false, why: 'text_changed', message: 'the delivered text is not the text the panel last reviewed (a later stage changed it), so accepting this plan is the person\'s.' };   // A-DRAFT
   return { ok: true };
 }
@@ -73,6 +104,7 @@ export function acceptanceRefusal(report) {
   if (!report || typeof report !== 'object') return { code: 'not_ended', message: 'this run has not ended, and a plan can be accepted only after the ending.' };   // A-DRAFT
   if (report.acceptance) return { code: 'already_accepted', message: 'this plan was already accepted as it stands.' };   // A-DRAFT
   if (agreedOf(report)) return { code: 'agreed', message: 'this run ended agreed, so there is nothing to accept.' };   // A-DRAFT
+  if (atCut(report) === false) return { code: 'incomplete_review', message: INCOMPLETE_REVIEW };
   return null;
 }
 

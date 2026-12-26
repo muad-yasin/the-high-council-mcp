@@ -42,7 +42,13 @@ test('the readers that must never see it: spend, verdict stats, cost, the stage 
 
 test('who calls what: S4/S5 are called from src/cli.js only, S3 from the NEEDS file and the bundle, and the record is built from the handshake in src/mcp/server.js only', () => {
   assert.deepEqual(filesWith(/\b(answerNoteOf|undeclaredNoteOf)\b/), ['src/answered-by.js', 'src/cli.js']);
-  assert.deepEqual(filesWith(/\baskedForSentence\b/), ['src/answered-by.js', 'src/cli.js', 'src/stage-contract.js'], 'S3: the NEEDS file (cli.js) and the dispatch bundle (stage-contract.js)');
+  assert.deepEqual(filesWith(/\baskedForSentence\b/), ['src/answered-by.js', 'src/cli.js', 'src/stage-contract.js', 'src/stage-instructions.js'], 'S3: the ordinary NEEDS file, the dispatch bundle and the private paused-stage view');
+  // The private view only renders the requested model. There is still one handshake reader.
+  const view = readFileSync(join(root, 'src/stage-instructions.js'), 'utf8');
+  assert.match(view, /import \{ askedForSentence \} from '\.\/answered-by\.js';/);
+  assert.deepEqual(view.match(/\baskedForSentence\b/g), ['askedForSentence', 'askedForSentence']);
+  assert.match(view, /\$\{askedForSentence\(askedFor\)\}/);
+  assert.doesNotMatch(view, /\b(?:declaredAnswerer|answered_by|answerRecordOf|rosterAnswersOf)\b/);
   assert.deepEqual(filesWith(/\baskedForOfNeeds\b/), ['src/answered-by.js', 'src/mcp/server.js']);
   assert.deepEqual(filesWith(/\bdeclaredAnswerer\b/), ['src/answered-by.js', 'src/mcp/server.js']);
   // the tree's camelCase answeredBy (K10: who answered a gate-bound event) is a different record and the name was avoided on purpose

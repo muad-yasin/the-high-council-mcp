@@ -31,14 +31,36 @@ test('RID-2 the three call sites use that ONE function: none defines its own (no
   assert.equal((src('run-files.js').match(/export function nextRunId/g) ?? []).length, 1, 'exactly one definition');
 });
 
-// CHANGED ACCEPTED TEST (0.8.4 F3). OLD: run-files.js imports only node built-ins. NEW: node built-ins and ./return-path.js, whose own imports are node built-ins and ./hidden-chars.js. WHY: trustedRunDir writes the name it read from the
-// run folder through fragment() (src/return-path.js); the property the test guards is "no import cycle", and the assertion that return-path.js's closure holds no run-files.js and only those files keeps it.
-test('RID-3 no import cycle: run-files.js imports only node built-ins and the fragment writer (return-path.js, which imports only built-ins and hidden-chars.js), so it can sit under api.js, mcp/server.js and tree-start.js; and the library entry point still loads', async () => {
-  const imports = [...src('run-files.js').matchAll(/^import .* from '([^']+)'/gm)].map(m => m[1]);
-  assert.ok(imports.length > 0 && imports.every(m => m.startsWith('node:') || m === './return-path.js'), `run-files.js imports: ${imports.join(', ')}`);
-  const writerImports = [...src('return-path.js').matchAll(/^import .* from '([^']+)'/gm)].map(m => m[1]);
-  assert.ok(writerImports.length > 0 && writerImports.every(m => m.startsWith('node:') || m === './hidden-chars.js'), `return-path.js imports: ${writerImports.join(', ')}`);
-  const hiddenImports = [...src('hidden-chars.js').matchAll(/^import .* from '([^']+)'/gm)].map(m => m[1]);
-  assert.ok(hiddenImports.every(m => m.startsWith('node:')), `hidden-chars.js imports: ${hiddenImports.join(', ')}`);
+// CHANGED ACCEPTED TEST (0.8.5). The old guard allowed only return-path.js
+// and its hidden character table. A run reader must also identify a protected
+// record. Pin every local edge, including the deferred read, and check that
+// the whole graph stays acyclic below the API, MCP and tree entry points.
+test('RID-3 no import cycle: every local dependency of the file reader is accounted for', async () => {
+  const edges = {
+    'run-files.js': ['./return-path.js', './route-store.js', './stage-view.js'],
+    'route-store.js': ['./run-lock.js', './run-revision.js'],
+    'run-lock.js': [],
+    'run-revision.js': ['./inactive-boundary.js'],
+    'inactive-boundary.js': [],
+    'stage-view.js': ['./route-readiness.js', './route-store.js', './run-revision.js'],
+    'route-readiness.js': ['./route-store.js'],
+    'return-path.js': ['./hidden-chars.js'],
+    'hidden-chars.js': [],
+  };
+  const reached = new Set();
+  function inspect(file, parents = []) {
+    assert.ok(!parents.includes(file), [...parents, file].join(' -> '));
+    if (reached.has(file)) return;
+    reached.add(file);
+    const code = src(file).replace(/^\s*\/\/.*$/gm, '');
+    const imports = [...code.matchAll(/\b(?:from\s+|import\s*(?:\(\s*)?|(?:require|local)\s*\(\s*)['"]([^'"]+)['"]/g)]
+      .map(m => m[1]);
+    assert.doesNotMatch(code, /\b(?:import|require|local)\s*\((?!\s*['"])/, file);
+    const local = [...new Set(imports.filter(s => !s.startsWith('node:')))].sort();
+    assert.deepEqual(local, edges[file], file);
+    for (const dep of local) inspect(dep.slice(2), [...parents, file]);
+  }
+  inspect('run-files.js');
+  assert.deepEqual([...reached].sort(), Object.keys(edges).sort());
   await import('../src/api.js'); await import('../src/tree-start.js');
 });

@@ -11,6 +11,7 @@
 //                                                    the estimator prices the LONGEST. [] only for a row that has its own system pricing (the advise rows). An unknown label THROWS: a row without a rule is a bug.
 import * as R from './roles.js';
 import { held } from './held-roles.js';
+import { candidateRun } from './run-revision.js';
 import { shortExchangeOn } from './short-exchange.js';
 import { ratingsDemanded } from './ratings-demand.js';
 import { sortingOn } from './sorting.js';
@@ -146,8 +147,14 @@ const titled = (config, seat, job, system) => {
   noteTitleBuild(seat, job, text ? personaOf(seat) : null);
   return text ? placeBeforeReplyFormat(system, text) : system;
 };
-export const proposerSystemFor = (config, seat, open) => titled(config, seat, 'propose', R.proposerSystem(open));
-export const replySystemFor = (config, seat, guard) => withHeldNote(config, titled(config, seat, 'reply', R.replySystem(guard)), 'noQuoteGloss');
+// Controlled mock comparisons use the existing held-text seam. A serialized
+// chain can never request a variant. Canaries and architecture replies omit it.
+const trial = (runRevision, seat, key, system) =>
+  seat?.provider === 'mock' && candidateRun(runRevision) ? held(key)?.(system) ?? system : system;
+export const proposerSystemFor = (config, seat, open, runRevision) =>
+  trial(runRevision, seat, 'neutralProposal', titled(config, seat, 'propose', R.proposerSystem(open)));
+export const replySystemFor = (config, seat, guard, runRevision) =>
+  trial(runRevision, seat, 'keepObservation', withHeldNote(config, titled(config, seat, 'reply', R.replySystem(guard)), 'noQuoteGloss'));
 // 0.8.4 cache part (b)1 (src/cache-order.js): the new prompt order writes a judge's persona block ONCE per seat, at the end of the welcome, and composes the rest of the system text without it. `withoutPersonaBlock(fn)` runs a
 // (synchronous) composition with personaSystemFor returning its text unchanged and leaving no note; `judgePersonaBlockFor` asks personaSystemFor itself for the block, so there is ONE decision about what a judge's persona is.
 let personaSuppressed = false;

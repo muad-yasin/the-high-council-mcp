@@ -193,8 +193,8 @@ function hostPicture(id) {
   }
   // a host of a slug that every shipped seat of this model bans (bannedByAll above) is not a candidate for the model's row: applied HERE, after the page filter, so the page rows and the tier and length counts above are read as before
   const bans = [...(bannedByAll.get(id) ?? [])].filter(g => !ROW_KEEPS.has(g));
-  const banned = e => bans.some(g => e.tag === g || e.tag.startsWith(`${g}/`));
-  const bannedHosts = able.filter(e => !dropped.includes(e) && banned(e));
+  const exclusion = e => bans.find(g => e.tag === g || e.tag.startsWith(`${g}/`));
+  const bannedHosts = able.filter(e => !dropped.includes(e) && exclusion(e) !== undefined);
   for (const e of all) e.out_reason = (FAST_TIER.test(e.tag) || isFastTierValue(e.tier)) ? 'fast tier' : !notTier.includes(e) ? '' : !able.includes(e) ? `output limit ${e.maxc} < ${need}` : dropped.includes(e) ? 'page: Not used in Standard routing' : bannedHosts.includes(e) ? 'banned by every shipped seat of the model' : '';
   const eligible = able.filter(e => !dropped.includes(e) && !bannedHosts.includes(e));
   if (!eligible.length) return { eligible: [], note: `NO ELIGIBLE HOST: ${all.length} endpoint(s) listed, ${notTier.length} outside the fast tiers, ${able.length} able to return ${need} tokens` };
@@ -205,7 +205,7 @@ function hostPicture(id) {
     routingNote,
     'a host with price overrides (by prompt size or by time of day) counts in this host picture at its dearest figure',
     // A-DRAFT (Helper A's final words, 11 Nov 2026, pending the owner's wording review; written into every row's `hosts.filters`). The line below says which hosts a row leaves out by name; it is added only when there is one.
-    ...(bannedHosts.length ? [`${bannedHosts.length} host(s) left out because every shipped seat of this model bans them in extra.provider.ignore (${[...new Set(bannedHosts.map(e => e.tag.split('/')[0]))].join(', ')})`] : []),
+    ...(bannedHosts.length ? [`${bannedHosts.length} host(s) left out because every shipped seat of this model bans them in extra.provider.ignore (${[...new Set(bannedHosts.map(exclusion))].join(', ')})`] : []),
     // A-DRAFT (Helper A's final words, 11 Nov 2026, pending the owner's wording review): replaces "hosts of every provider are counted, Open Inference included (a chain's own extra.provider.ignore is not applied to these figures)", which is false once a ban can leave a row
     'hosts of every provider are counted, Open Inference included, except any other host that every shipped seat of the model bans in its own extra.provider.ignore (a host that only some seats ban stays counted)',
   ];
@@ -241,7 +241,16 @@ for (const [key, row] of Object.entries(table)) {
   if (h) hostEdits.push({ key, hosts: h, tiers: pic.rowTiers, cache: pic.cache });
   else if (!row.expires) noHosts.push(id);
   if (listHosts && pic?.all) for (const e of [...pic.all].sort((x, y) => x.out - y.out)) hostLines.push(`    ${id}  ${e.tag.padEnd(30)} ${e.quant.padEnd(10)} ctx ${String(e.ctx ?? '?').padEnd(8)} max ${String(e.maxc ?? 'unpublished').padEnd(11)} ${e.in}/${e.out}${e.tiers.length ? `   (base ${e.bin}/${e.bout}; tier from ${e.tiers.map(t => `${t.from} tokens ${t.in}/${t.out}`).join(', ')})` : ''}${e.out_reason ? `   OUT: ${e.out_reason}` : ''}`);
-  if (row.expires) { lines.push(`${id}: file ${row.in}/${row.out}, list ${r6(li)}/${r6(lo)}: KEPT (expires ${row.expires})`); continue; }
+  if (row.expires) {
+    // The promotion remains pinned. Compare the public list on both sides
+    // without treating the list as an endpoint survey or extending the date.
+    const input = perMOpt(m.pricing.prompt), output = perMOpt(m.pricing.completion);
+    const known = [input, output].every(v => Number.isFinite(v) && v >= 0);
+    const status = !known ? 'unavailable' : same(input, row.in) && same(output, row.out) ? 'matches' : 'differs';
+    const value = known ? ` ${r6(input)}/${r6(output)}` : '';
+    lines.push(`${id}: file ${row.in}/${row.out}, list ${status}${value}: KEPT (expires ${row.expires})`);
+    continue;
+  }
   const evidence = `${fileOf(id)}.json`;
   if (h?.tier_driven) {
     // 0.8.5 (owner's yes, 8 Dec 2026, ROADMAP 206): a tier-driven row's base is the dearest eligible host at BASE price, in BOTH directions (region variants counted); its tier part is the row's `tiers`, which the spend cap and the price pin read at each call's prompt size (src/price-table.js rateFor, wired in 0.8.4 unit 4d). Before: the base was never lowered, so a short prompt was counted at an old, higher figure.

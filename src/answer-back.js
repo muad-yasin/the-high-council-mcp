@@ -73,7 +73,7 @@ export const answerBackSummary = (round, byLab) => Object.entries(byLab).map(([l
  * `texts` (0.8.4 D14, optional): src/quote-check.js spanTexts for this call; with it a `sustained` row carries `spans` ([{ text, located_in }], the quoted passages of the answer's evidence, as markSpans marks them); without it nothing differs.
  * Returns { carried: [failure...], unanswered: [failure...], records: [{ id, status, effect }] }; `carried` entries are failures the caller adds to the judge's own, `records` go to report.json (`answer_back_replies`).
  */
-export function applyAnswers({ lab, critique, own, shownDraft, round, sources = null, texts = null }) {
+export function applyAnswers({ lab, critique, own, shownDraft, round, sources = null, texts = null, blocks = null }) {
   const answers = Array.isArray(critique?.answers) ? critique.answers.filter(a => a && typeof a === 'object' && !Array.isArray(a)) : [];
   const listed = new Set((critique?.failures || []).map(f => objectionId(lab, f)));
   const idKey = v => String(v ?? '').trim().toLowerCase(); // a padded or re-cased id is the same id (an exact match would turn a refused withdrawal into a dropped objection)
@@ -84,13 +84,19 @@ export function applyAnswers({ lab, critique, own, shownDraft, round, sources = 
   const asFailure = o => ({ criterion: o.criterion, problem: o.problem, fix: '', ...(o.quote ? { quote: o.quote } : {}), ...(readSeverity(o.severity).ok ? { severity: o.severity } : {}), id: o.id, carried_from_round: o.raised_round ?? round - 1 });
   const carry = o => { if (!listed.has(o.id) && !carried.some(c => c.id === o.id)) carried.push(asFailure(o)); };
   for (const a of answers) {
-    const id = typeof a.id === 'string' ? a.id : '';
+    let id = typeof a.id === 'string' ? a.id : '';
     // The two words are the whole vocabulary; case, surrounding spaces and a closing full stop are not a different word ("Withdrawn." reads as withdrawn), anything else is.
     const status = typeof a.status === 'string' ? a.status.trim().toLowerCase().replace(/[.!]+$/, '') : ''; // only a string can be one of the two words (String(['withdrawn']) would read as one)
     const o = byId.get(idKey(id));
     if (!o) { records.push({ id, status, effect: 'unknown_id' }); continue; }
+    if (blocks) id = o.id;
     seen.add(o.id);
     if (status === 'withdrawn') {
+      if (blocks?.(lab, o.id) && (listed.has(o.id) || answers.filter(x => idKey(x.id) === idKey(id)).length !== 1)) {
+        records.push({ id: o.id, status, effect: 'withdrawal_refused', refusal: 'conflicting_answer' });
+        carry(o);
+        continue;
+      }
       const spans = evidenceSpans(a.evidence);
       const quoted = spans.some(q => draftText.includes(normQuoteTight(q)));
       // ROADMAP 84 (E84): when the judge was SHOWN other judges' evidence (`sources[o.id]`: [{ lab, layer?, text }] in the order shown, built by the one function that built the prompt block), a quoted span found there also counts, and the

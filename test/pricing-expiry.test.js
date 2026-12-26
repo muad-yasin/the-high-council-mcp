@@ -60,6 +60,13 @@ test('the JSON dry run (and MCP dry_run json) carries the expired rows too', () 
   assert.deepEqual(dryRunReport(config, { now: Date.parse('2027-01-02T00:00:00Z') }).priceTable.expired.map(r => r.key).sort(), ['google/gemini-3.6-flash', 'openrouter/google/gemini-3.8-flash']);
 });
 
-test('Qwen3.7 Plus is priced at its list price, not the 20%-off promotion (M7 Work 1)', () => {
-  assert.deepEqual([table['openrouter/qwen/qwen3.7-plus'].in, table['openrouter/qwen/qwen3.7-plus'].out], [0.4, 1.6]);
+// CHANGED ACCEPTED. The earlier guard pinned October's 0.4/1.6. The
+// December 61c5afbf refresh set the eligible base and a separate long
+// tier. Pin both and require evidence of the dated change.
+test('Qwen3.7 Plus has the dated December base and a higher prompt tier', () => {
+  const row = table['openrouter/qwen/qwen3.7-plus'];
+  assert.match(row._source, /2026-12-07: counted price set to the dearest eligible host at base price 0\.32\/1\.28 .*was 0\.4\/1\.6/);
+  assert.deepEqual([row.in, row.out, row.hosts.checked, row.hosts.tier_driven], [0.32, 1.28, '2026-12-07', true]);
+  assert.deepEqual(row.tiers, [{ from: 256000, in: 0.96, out: 3.84 }]);
+  assert.deepEqual([row.hosts.in.high, row.hosts.out.high], [0.96, 3.84]);
 });

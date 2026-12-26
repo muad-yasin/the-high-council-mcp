@@ -545,3 +545,35 @@ test('RFH-9: a host that EVERY shipped seat of a model bans in extra.provider.ig
   assert.equal(g.hosts.filters.length, 5);
   for (const row of [a, b, g]) assert.match(row.hosts.filters[row.hosts.filters.length - 1], /Open Inference included, except any other host that every shipped seat of the model bans in its own extra\.provider\.ignore/);
 });
+
+test('RFH-10 a promotional row reports a changed listing without updating the protected price', () => {
+  const dir = tree();
+  const file = join(dir, 'models.json');
+  const list = JSON.parse(readFileSync(file, 'utf8'));
+  const promo = list.data.find(m => m.id === 'vendor/promo');
+  for (const [input, output, status] of [[2, 4, 'matches'], [4, 4, 'differs'], [2, 1, 'differs'], [null, 4, 'unavailable']]) {
+    promo.pricing = { prompt: input === null ? null : String(input / 1e6), completion: String(output / 1e6) };
+    writeFileSync(file, JSON.stringify(list));
+    const r = run(dir, ['--hosts-only', '--write']);
+    assert.equal(r.status, 0, r.stderr);
+    const line = r.stdout.split('\n').find(l => l.startsWith('vendor/promo:'));
+    assert.ok(line?.includes('KEPT (expires 2027-01-01)'), r.stdout);
+    assert.ok(line.includes('list ' + status), line);
+    assert.doesNotMatch(line, /NaN/);
+    assert.deepEqual(rowsOf(dir)['openrouter/vendor/promo'], ROWS['openrouter/vendor/promo']);
+  }
+});
+
+test('RFH-11 banning an endpoint names that endpoint and counts its eligible sibling', () => {
+  const seat = { provider: 'openrouter', model: 'vendor/alpha', maxTokens: 8000, extra: { provider: { ignore: ['sample/us'] } } };
+  const endpoints = { 'vendor__alpha.json': { data: { endpoints: [
+    ep('Sample', 'sample/us', 9, 18, 360000), ep('Sample', 'sample/us/fp4', 15, 30, 360000),
+    ep('Sample', 'sample/eu', 3, 6, 360000), ep('Other', 'other', 2, 4, 360000),
+  ] } } };
+  const dir = tree({ endpoints, pages: {}, chains: { 'example.json': { seats: { critics: [seat] } } } });
+  const result = run(dir, ['--endpoints', 'ep', '--hosts-only', '--write']);
+  assert.equal(result.status, 0, result.stderr);
+  const { hosts } = rowsOf(dir)['openrouter/vendor/alpha'];
+  assert.deepEqual([hosts.count, hosts.in.high, hosts.out.high], [2, 3, 6]);
+  assert.match(hosts.filters[4], /2 host\(s\) left out .+\(sample\/us\)$/);
+});

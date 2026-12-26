@@ -11,6 +11,8 @@ import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { malformedProviderKeys } from './helpers/no-real-keys.js';
 import { childGone, waitForRunEnd } from './helpers/child-gone.js';
+import { textHashOf } from '../src/stale-guard.js';
+import { verifiedBody, withIntegrityFooter } from '../src/integrity.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const cli = join(root, 'src/cli.js');
@@ -137,11 +139,46 @@ describe('a decline', () => {
   });
 });
 
+// The original RT fixture drops the only word distinguishing two requirements.
+// A list position is no authority for putting either word back (item 194).
+test('RT-0 the real repair tool refuses an ambiguous pair and preserves its originals, pause and charge', async () => {
+  const w = copyOf(tb, 'ambiguous-rows');
+  const snapshot = () => [topLevel(w), originalText(w), ...['.repair.json', '.usage.json'].map(ext => readFileSync(join(w.dir, w.stage + ext), 'utf8'))];
+  const before = snapshot();
+  const [answer] = (await mcp(w.work, [{ name: 'repair_reply', arguments: { run: w.id, stage: w.stage, restore_rows: [1, 2] } }])).map(payload);
+  assert.ok(await childGone(w.dir));
+  assert.match(answer.error, /not taken/);
+  assert.deepEqual(snapshot(), before);
+});
+
 describe('a table repair with restore_rows', () => {
   let w; let original; let answer;
   before(async () => {
     w = copyOf(tb, 'rows');
+    // Simulate an older pause where both original rows do have definite IDs.
+    const previous = originalText(w);
+    const source = JSON.parse(previous);
+    source.criteria[0].criterion = 'C1';
+    source.criteria[1].criterion = 'C2';
+    writeFileSync(join(w.dir, 'originals', w.stage + '.1.md'), JSON.stringify(source));
     original = originalText(w);
+    // A changed original alone must fail. Exercise that refusal before
+    // constructing the consistent historical fixture, including its
+    // source stamp and the exact answer shown in the request.
+    const file = join(w.dir, w.stage + '.usage.json');
+    const before = readFileSync(file, 'utf8');
+    const issue = { name: 'repair_reply', arguments: { run: w.id, stage: w.stage, restore_rows: [1, 2] } };
+    const [blocked] = (await mcp(w.work, [issue])).map(payload);
+    assert.ok(blocked.error);
+    assert.equal(existsSync(join(w.dir, w.stage + '.md')), false);
+    assert.equal(readFileSync(file, 'utf8'), before);
+    const paid = JSON.parse(before);
+    paid.writtenBy.text = textHashOf(original);
+    writeFileSync(file, JSON.stringify(paid));
+    const request = join(w.dir, 'NEEDS-' + w.stage + '.md');
+    const asked = verifiedBody(readFileSync(request, 'utf8'));
+    assert.ok(asked.includes(previous));
+    writeFileSync(request, withIntegrityFooter(asked.replace(previous, original)));
     [answer] = (await mcp(w.work, [{ name: 'repair_reply', arguments: { run: w.id, stage: w.stage, restore_rows: [1, 2] } }])).map(payload);
   });
   after(async () => { assert.ok(await childGone(w.dir), 'the resumed child exited'); });

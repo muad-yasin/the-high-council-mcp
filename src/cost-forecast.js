@@ -7,7 +7,7 @@
 // pricing.json rather than trusting a historical run's own possibly-stale
 // `usd` field (a model's price can change between the run and today).
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { runFolderKind } from './run-files.js';
+import { ordinaryHistory, runFolderKind } from './run-files.js';
 import { join } from 'node:path';
 import { runIdToDate } from './spend.js';
 import { costOf, isHarnessRecord } from './cost.js';
@@ -42,7 +42,7 @@ export function forecastCost(chainName, runsDir, { days = 90, now = Date.now() }
     // a symbolic link in runs/ is never a run (the harness never makes one): asked FIRST (before the date and the window, so a dangling link and a link outside the window are counted too), counted apart, never read as a second run (src/run-files.js runFolderKind, the one predicate every reader of runs/ asks)
     const kind = runFolderKind(join(runsDir, id));
     if (kind === 'link') { symbolicLinksNotCounted += 1; continue; }
-    if (kind !== 'folder') continue;
+    if (kind !== 'folder' || !ordinaryHistory(join(runsDir, id))) continue;
     if (runIdToDate(id).getTime() < cutoff) continue;
     const report = readJson(join(runsDir, id, 'report.json'));
     if (!report || report.chain !== chainName) continue;

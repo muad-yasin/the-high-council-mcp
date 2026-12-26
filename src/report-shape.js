@@ -5,6 +5,7 @@
 // 25 contract fields, and wrote no BOARD.md at all - a replay folder was a different, thinner
 // artifact than the run it was compared against. Every writer (a normal run, `council init`,
 // --rematch, --replay) now builds from these functions.
+import { recordReport } from './creative-evidence.js';
 import { renderDeepDiveBoard } from './deep-dive.js';
 import { LAYER_STATE_WORDS, layerStateWord } from './layers.js';
 import { escalationsWithNext, notDebatedNextWords, escalationStoodWords, escalationTriggersOf, isLayerOneUp } from './escalation.js';
@@ -130,7 +131,7 @@ export function reportJsonShape({ runId, chain, task, taskCwd = null, taskText =
     : result.debate;
   const personaRecord = personaRunFields(result.stages, config);
 
-  return {
+  const report = {
     schemaVersion: REPORT_SCHEMA_VERSION,
     producer: harnessProducer({ sittings }),
     runId,
@@ -303,6 +304,7 @@ export function reportJsonShape({ runId, chain, task, taskCwd = null, taskText =
       criteria_met_without_evidence: result.metWithoutEvidence,
     } : {}),
   };
+  return recordReport(result, report, config);
 }
 
 
@@ -456,7 +458,8 @@ export function renderEscalationsBoard(escalations, escalatedSignoff = null, clo
   const whyWords = { prompt_held: 'the ruling words are not recorded yet', ruler_unreachable: 'a ruling seat could not be reached', unreadable_ruling: 'a ruling could not be read', no_ruling: 'not every seat ruled on it' };
   const lines = escalations.flatMap(e => (e.outcome || []).map(o => {
     const reasons = (e.rulings || []).filter(r => r.id === o.id && r.reason).map(r => `${r.lab} (${r.ruling}): ${r.reason}`).join('; ');
-    const result = o.result === 'sustained' ? `sustained; from then on the objection of ${(o.adopted_as || []).map(a => `${a.lab} (${a.id})`).join(' and ')}`
+    const result = o.retained_by ? [o.result, o.retained_by, ...o.sustained_by].join(' · ')
+      : o.result === 'sustained' ? `sustained; from then on the objection of ${(o.adopted_as || []).map(a => `${a.lab} (${a.id})`).join(' and ')}`
       : o.result === 'overruled' ? (o.stays_open === true ? 'overruled; it stays open (rated 4 or above, not rated, or once rated 7 or above), so the ruling closed nothing' : o.stays_open === false ? 'overruled; closed, although its raiser did not withdraw it (rated below 4)' : 'overruled; closed, although its raiser did not withdraw it') : `no ruling closed it (${whyWords[o.why] ?? o.why}); ${closed && closed.has(`${o.seat ?? o.lab}\u0000${o.id}`) ? `closed below 4 at ${layerWord(N)}'s closing read (every ${layerHyphen(N)} seat sorted it may-leave)` : `it stands as ${o.lab}'s`}`;
     const again = (e.raised_again || []).filter(r => r.id === o.id && !r.counted).map(r => r.pass);
     const reopened = (e.raised_again || []).filter(r => r.id === o.id && r.counted).map(r => r.pass);

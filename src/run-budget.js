@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { supersededSpendOf, supersededUnknownFilesOf } from './superseded.js';
 import { countedExtrasOf } from './counted-spend.js';
 import { runSpendOf, usageSpendOf, capSpentOf } from './spend.js';
+import { ordinaryHistory } from './run-files.js';
 
 const readJson = p => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
 
@@ -12,6 +13,12 @@ const readJson = p => { try { return JSON.parse(readFileSync(p, 'utf8')); } catc
 // the per-stage <label>.usage.json files are the only record, so they are
 // summed directly.
 export function budgetOf(dir, report) {
+  if (!ordinaryHistory(dir)) {
+    const { usd, unknownFigures } = runSpendOf(dir);
+    // A public spending display cannot infer authority from a private cap.
+    return { spentUsd: usd, capUsd: null, remainingUsd: null, stoppedByCap: null,
+      ...(unknownFigures ? { unknownFigures } : {}) };
+  }
   const stopped = readJson(join(dir, 'STOPPED-budget.json'));
   // Audit A5-4 (0.8.1): a finished run's spend is what `council --spend` says, which also counts a handoff --from-run call made after the report (superseded/).
   // 0.8.3 (Builder D, Batch 1 audit item 10): the usage-file sum is spend.js's own (one reader, usdFigure): a figure that is there and is not a number of

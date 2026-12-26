@@ -1428,6 +1428,8 @@ async function post(url, headers, body, label, { sse = false } = {}) {
     try {
       res = await fetch(url, {
         method: 'POST',
+        // Authorization and accounting cover this destination only.
+        redirect: 'manual',
         headers: { 'content-type': 'application/json', ...headers },
         body: JSON.stringify(body),
         signal,
@@ -1449,6 +1451,14 @@ async function post(url, headers, body, label, { sse = false } = {}) {
         thrown = Object.assign(new Error(`${label}: the request failed (the error itself could not be read)`), { causeClass: 'transport', failureHost: parsed.hostname, ...(billed ? { maybeBilled: true } : {}) });
       }
       throw thrown;
+    }
+    if (res.status >= 300 && res.status < 400) {
+      // The admitted host saw the POST. Keep the existing uncertain-cost path.
+      // Do not use the target or body in diagnostics or retry this as a drop.
+      try { await res.body?.cancel(); } catch { /* the status is enough */ }
+      const refusal = httpStatusError({ status: res.status, detail: 'redirect refused', host: parsed.hostname });
+      refusal.maybeBilled = true;
+      throw refusal;
     }
     if (!res.ok) {
       const fullBody = await res.text().catch(() => '');
@@ -1681,6 +1691,32 @@ async function callAnthropic({ model, system, messages, maxTokens, temperature, 
  */
 export const COMPRESSION_OFF = Object.freeze({ id: 'context-compression', enabled: false });
 export const withCompressionOff = plugins => { const list = Array.isArray(plugins) ? plugins : []; return list.some(p => p && p.id === 'context-compression') ? list : [...list, { ...COMPRESSION_OFF }]; };
+// Shared by the normal caller and an isolated request/receipt rehearsal.
+// Neither of the pure helpers looks up a key, selects a host or sends.
+export function compatRequestBody(provider, { model, system, sentMessages, maxTokens, temperature, extra, breakpoint }, openRouterSessionId) {
+  return {
+    // Per-seat escape hatch for a provider's own non-standard fields (e.g.
+    // Qwen3.5's chat_template_kwargs.enable_thinking on Together). Kept
+    // generic rather than provider-specific branching in this adapter.
+    // Spread FIRST so it can never replace model/messages/max tokens (pre-release audit
+    // 2026-09-23, GuardLayer #2: extra.model overrode the model the denied-model check approved).
+    ...(extra || {}),
+    model,
+    messages: [{ role: 'system', content: system }, ...sentMessages],
+    max_completion_tokens: maxTokens,
+    ...(temperature === undefined ? {} : { temperature }),
+    ...(provider === 'openrouter' && openRouterSessionId && !('session_id' in (extra || {})) ? { session_id: openRouterSessionId } : {}),   // FIX 7: every OpenRouter call of the run carries the run's one id (nothing else of the request changes)
+    ...(breakpoint ? { prompt_cache_options: { mode: 'explicit' } } : {}),   // 0.8.5: with the blocks above, never alone; in the paid test (gpt-6-luna on Azure) explicit mode wrote the head and nothing more; the shape of OpenAI's guide and OpenRouter's reference, no ttl
+    ...(provider === 'openrouter' ? { plugins: withCompressionOff(extra?.plugins) } : {}),   // S16 (H): the router never shortens a prompt on its own (last, so a body that gains response_format keeps the key order the exchange transform produces)
+  };
+}
+
+// The same endpoint and final request serialization feed the ordinary
+// transport and the private, independently intercepted preflight.
+export function compatPost(provider, request, session, base = OPENAI_COMPAT[provider].base) {
+  return { url: `${base}/chat/completions`, body: compatRequestBody(provider, request, session) };
+}
+
 async function callOpenAICompat(provider, { model, system, messages, maxTokens, temperature, extra, baseUrl, cache, promptCacheHead }) {
   // 0.8.5 (C&C's rulings 5 and 6 on the GPT prompt cache, 23 Nov 2026): `promptCacheHead` is passed only for a MARKED call of a selected GPT seat (src/chain.js invokeCall: src/cache-order-gate.js gptHeadMarkOf and
   // src/gpt-explicit-mode.js explicitModeOf). ONE condition, `breakpoint`, sends OpenAI's two fields together or neither: the user message cut at that head into two text blocks, the first carrying
@@ -1699,26 +1735,21 @@ async function callOpenAICompat(provider, { model, system, messages, maxTokens, 
   // of the request body - LM Studio, a remote Ollama box, or any other OpenAI-compatible local
   // runner listens on a different host/port than the provider's own default.
   const base = baseUrl || spec.base;
+  const wire = compatPost(provider,
+    { model, system, sentMessages, maxTokens, temperature, extra, breakpoint }, openRouterSessionId, base);
   const json = await post(
-    `${base}/chat/completions`,
+    wire.url,
     realKey ? { authorization: `Bearer ${realKey}` } : {},
-    {
-      // Per-seat escape hatch for a provider's own non-standard fields (e.g.
-      // Qwen3.5's chat_template_kwargs.enable_thinking on Together). Kept
-      // generic rather than provider-specific branching in this adapter.
-      // Spread FIRST so it can never replace model/messages/max tokens (pre-release audit
-      // 2026-09-23, GuardLayer #2: extra.model overrode the model the denied-model check approved).
-      ...(extra || {}),
-      model,
-      messages: [{ role: 'system', content: system }, ...sentMessages],
-      max_completion_tokens: maxTokens,
-      ...(temperature === undefined ? {} : { temperature }),
-      ...(provider === 'openrouter' && openRouterSessionId && !('session_id' in (extra || {})) ? { session_id: openRouterSessionId } : {}),   // FIX 7: every OpenRouter call of the run carries the run's one id (nothing else of the request changes)
-      ...(breakpoint ? { prompt_cache_options: { mode: 'explicit' } } : {}),   // 0.8.5: with the blocks above, never alone; in the paid test (gpt-6-luna on Azure) explicit mode wrote the head and nothing more; the shape of OpenAI's guide and OpenRouter's reference, no ttl
-      ...(provider === 'openrouter' ? { plugins: withCompressionOff(extra?.plugins) } : {}),   // S16 (H): the router never shortens a prompt on its own (last, so a body that gains response_format keeps the key order the exchange transform produces)
-    },
+    wire.body,
     `${provider}/${model}`
   );
+  return parseCompatReply(provider, { model, base, cache, breakpoint }, json);
+}
+
+export function parseCompatReply(provider, { model, base, cache, breakpoint }, json) {
+  // Both success and a billed error need the original marker to interpret
+  // the counts. Absent counts on a marked call are unknown, not zero.
+  const cacheMark = { ...(provider === 'openrouter' && cache ? { cacheAsked: cache.ttl ?? '5m' } : {}), ...(breakpoint ? { promptCacheBreakpoint: 'head' } : {}) };
   // BUG-C-032: post() returned a 200, so the generation was billed whatever this parsing does; every throw below is marked like post()'s own post-200 failures.
   try {
     // Pre-release audit, providers #2: a 200 whose body is `{ "error": ... }` and no choices (seen from
@@ -1734,13 +1765,13 @@ async function callOpenAICompat(provider, { model, system, messages, maxTokens, 
       // reported (null when it reported none or one that cannot be read); invoke() charges that figure, else a typical cost for the call. Every other throw after a 200 stays marked (BUG-C-032).
       const u = json.usage;
       const readable = u && typeof u === 'object' && !usageGap(u, 'prompt_tokens', 'completion_tokens').unreadable && [u.prompt_tokens, u.completion_tokens].every(n => Number.isFinite(n) && n >= 0);
-      err.errorBody = { usage: readable ? { ...usageOfOpenAICompat(u, { marked: provider === 'openrouter' && !!cache }), ...(breakpoint ? { promptCacheBreakpoint: 'head' } : {}) } : null, ...billedFactsOf(provider, json) };   // D12: the billed figure and the generation id ride on the error reply too (record only)
+      err.errorBody = { usage: readable ? { ...usageOfOpenAICompat(u, { marked: provider === 'openrouter' && !!cache }), ...cacheMark } : null, ...billedFactsOf(provider, json) };   // D12: the billed figure and the generation id ride on the error reply too (record only)
       throw err;
     }
     const servedBy = endpointNameOf(json.provider);   // the checked value is what is spread below, so the check and the field cannot drift apart
     return {
       text: json.choices?.[0]?.message?.content ?? '',
-      usage: { ...usageOfOpenAICompat(json.usage, { marked: provider === 'openrouter' && !!cache }), stop: normaliseStop(json.choices?.[0]?.finish_reason), ...usageGap(json.usage, 'prompt_tokens', 'completion_tokens'), ...(provider === 'openrouter' && cache ? { cacheAsked: cache.ttl ?? '5m' } : {}), ...(breakpoint ? { promptCacheBreakpoint: 'head' } : {}) },   // promptCacheBreakpoint (0.8.5): the call sent OpenAI's two fields (src/cost.js costOf; never cacheAsked, Anthropic's branch); cacheAsked: the call carried a Claude marker, so a reply without cache counts is UNKNOWN to costOf, never zero
+      usage: { ...usageOfOpenAICompat(json.usage, { marked: provider === 'openrouter' && !!cache }), stop: normaliseStop(json.choices?.[0]?.finish_reason), ...usageGap(json.usage, 'prompt_tokens', 'completion_tokens'), ...cacheMark },   // promptCacheBreakpoint (0.8.5): the call sent OpenAI's two fields (src/cost.js costOf; never cacheAsked, Anthropic's branch); cacheAsked: the call carried a Claude marker, so a reply without cache counts is UNKNOWN to costOf, never zero
       provider,
       // v3 §Item 3: a provider-array fallback (`extra.models`) can answer with a model other
       // than the one requested - `json.model` is the response's own record of which model

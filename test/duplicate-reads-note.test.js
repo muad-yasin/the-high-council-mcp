@@ -32,8 +32,13 @@ test('a duplicate submission keeps its reads in the late usage file, no resume r
   const second = submitStageAnswer(dir, 'revise-1', '# Plan\n\nSecond.\n', { excerptSwitch: RS.excerptSwitchForSubmit, sessionReads: [{ path: 'src/b.js', why: 'Second read.' }] });
   assert.equal(second.isDuplicate, true);
   assert.deepEqual(JSON.parse(readFileSync(join(dir, 'revise-1.late.usage.json'), 'utf8')).session_reads.map(r => r.path), ['src/b.js']);
+  const third = submitStageAnswer(dir, 'revise-1', '# Plan\n\nThird.\n', { excerptSwitch: RS.excerptSwitchForSubmit, sessionReads: [{ path: 'src/c.js', why: 'Third read.' }] });
+  assert.equal(third.writtenFile, join(dir, 'revise-1.2.late.md'));
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'revise-1.2.late.usage.json'), 'utf8')).session_reads.map(r => r.path), ['src/c.js']);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'revise-1.late.usage.json'), 'utf8')).session_reads.map(r => r.path), ['src/b.js']);
   const { work } = pendingExcerptWork(dir, []);
   assert.deepEqual(work.flatMap(w => w.reads.map(r => r.path)), ['src/a.js'], 'only the first answer\'s reads are read');
   const server = readFileSync(new URL('../src/mcp/server.js', import.meta.url), 'utf8');
-  assert.match(server, /to resolve\.\$\{duplicateReadsNote\(stage, \{ sessionReads: session_reads, excerptAnswers: excerpt_answers \}\)\}\$\{member \?/);
+  assert.match(server, /const late = basename\(writtenFile, '\.late\.md'\);/);
+  assert.match(server, /to resolve\.\$\{duplicateReadsNote\(late, \{ sessionReads: session_reads, excerptAnswers: excerpt_answers \}\)\}\$\{member \?/);
 });

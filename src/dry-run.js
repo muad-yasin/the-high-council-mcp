@@ -11,9 +11,58 @@ import { estimateChainRows, previewOfLadder, priceTableAge, expiredPriceRows, DE
 import { everySeatSlotsOf, labOf } from './chain.js';
 import { unpricedSeats } from './unpriced.js';
 import { keyFor, envKeyName, isKeyOptional } from './providers.js';
-import { callCeilingOf } from './call-ceiling.js';
+import { callCeilingOf, routeCeilingOf } from './call-ceiling.js';
+import { digest, requireRoute as need } from './route-store.js';
+import { candidateRun } from './run-revision.js';
+import { checkRoute, checkPin, checkAuthority } from './route-decision.js';
+import { balances, routeQuote, units } from './route-cost.js';
 
 export const DRY_RUN_SCHEMA_VERSION = 1;
+
+// Internal only. Bind the exact inputs, even when the ordinary forecast does
+// not move because the task fits inside its assumed prompt size.
+export function planningScope(config, { task, criteria, evidence }) {
+  need(typeof task === 'string' && Array.isArray(criteria) && Array.isArray(evidence), 'Incomplete scope');
+  return { scope: digest([config, task, criteria, evidence]), engineering: digest(config) };
+}
+
+export function previewRoute(config, inputs, route, context) {
+  need(candidateRun(context.runRevision), 'Unsupported preview');
+  const pin = planningScope(config, inputs);
+  need(route.engineering === pin.engineering && route.scope === pin.scope, 'Changed scope');
+  const now = context.now?.() ?? Date.now();
+  const ordinary = dryRunReport(config, { taskChars: inputs.task.length, now });
+  const quote = routeQuote(route);
+  const ceiling = routeCeilingOf(ordinary.callCeiling, quote, config.seats?.proposers?.length ?? 0);
+  const reasons = [...quote.unknown];
+  const add = reason => { if (!reasons.includes(reason)) reasons.push(reason); };
+  let limits = null;
+  try {
+    checkRoute(route);
+    checkPin(route, context);
+    const grant = route.funding;
+    need(grant && grant.members.length === 1, 'Shared grant needs sibling balances');
+    limits = balances([{ route, steps: [] }]);
+    if (limits.some(l => l.pathShortfall || l.callShortfall || !l.concurrent || !l.cap)) add('Insufficient grant');
+    if (!units(now) || now < grant.from || now + quote.duration > grant.until) add('Time window');
+    for (const { choices } of route.decisions) for (const c of choices) {
+      const t = c.cost.tariff;
+      if (c.cost.depth > grant.depth) add('Depth limit');
+      if (t.asOf > now || t.until < now + quote.duration) add('Price window');
+      if (c.cost.seat.provider !== 'mock') add('No audited adapter');
+      for (const channel of c.channels) checkAuthority(route, context, c, channel);
+    }
+  } catch (e) {
+    if (!e.reason) throw e;
+    add(e.reason);
+  }
+  return { quote, ceiling, limits, reasons, taskChars: inputs.task.length, estimate: ordinary.estimate,
+    taskWithinAssumption: ordinary.estimate.worstCaseWithTaskUsd === null,
+    // These are estimates for the ordinary configuration only. No observation
+    // of the route, including a complete preview, grants authority to send.
+    pricedGraphOnly: true, additionalReview: null, dispatchAuthorized: false };
+}
+
 
 /** What a seat's provider needs before it can be called. The key's value is never read out. */
 export function seatKeyStatus(provider) {

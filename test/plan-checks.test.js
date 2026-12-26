@@ -120,7 +120,13 @@ test('the schema declares plan_checks (stable or experimental, described) and a 
     assert.equal(validate({ ...r.report, plan_checks: bad }), false, JSON.stringify(bad));
   }
   assert.ok(validate({ ...r.report, plan_checks: { claim_markers: { ran: false, reason: 'no_plan_body' }, test_identifiers: { ran: true, findings: [] } } }), 'the did-not-run shape and the ran-with-no-findings shape both validate');
-  assert.match(readFileSync(join(root, 'src', 'cli.js'), 'utf8'), /log\(`  plan_checks: not recorded \(\$\{e\?\.message \|\| e\}\)`\)/, 'the A-DRAFT log line of the error path');
+  // The CLI and replay use the same recorder. Keep the error wording pinned here and at runtime.
+  for (const entry of ['cli.js', 'council-replay.js']) {
+    const source = readFileSync(join(root, 'src', entry), 'utf8');
+    assert.match(source, /import \{ .*recordPlanChecks \} from '\.\/record-plan-checks\.js';/);
+    assert.match(source, /recordPlanChecks\(/);
+  }
+  assert.match(readFileSync(join(root, 'src', 'record-plan-checks.js'), 'utf8'), /log\(`  plan_checks: not recorded \(\$\{e\?\.message \|\| e\}\)`\)/, 'the A-DRAFT log line of the error path');
 });
 
 test('what a person sees after a run with findings: the lines in WARNINGS.md and nothing new on the console (no new console sentence); the run ends with the exit it had without the check', () => {

@@ -1,7 +1,5 @@
-// 3 Nov 2026 (owner's pick "Auto + handler tool": "complete tables matched by row position instead of by retyped text (no repair needed)"; C&C's guards; src/criteria-ledger.js byPosition): a judge that retypes a
-// criterion's words in its sign-off table still judged that criterion when the table is complete and in order. B3 run 5 lost about 46 judge votes to retyped rows; d2's catalog: 116 of 119 complete tables map row k to
-// criterion k by best word overlap, all 27 numbered ones by their numbers. The retype used here is a SUBSTITUTION (the first word replaced): today's text match takes a contained text of 12 characters or more, or up to
-// two words dropped in order from a criterion of 8 words or more, but not a changed word, so these tables are refused today.
+// Ordinary descriptive grouping still avoids a duplicate objection. Item 194
+// removes position alone as the deciding evidence for a required sign-off.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { signoffTableGap, outsideCriteriaRows, missingCriteriaRows } from '../src/criteria-ledger.js';
@@ -14,20 +12,25 @@ const retype = c => c.replace(/^\S+/, 'Restated');
 const row = (criterion, verdict = 'MET') => ({ criterion, verdict, evidence: 'The draft covers it.' });
 const signOff = rows => ({ meets: true, criteria: rows, failures: [] });
 
-test('P-1 a complete table in list order whose criterion texts are retyped counts as a full table (no gap, no outside rows, nothing missing); numbered rows too', () => {
+test('P-1 a complete retyping in order still groups descriptive failures, but cannot supply a required table', async () => {
+  const { descriptiveRowIndex } = await import('../src/criteria-ledger.js');
   for (const rows of [C.map(c => row(retype(c))), C.map((c, i) => row(`${i + 1}. ${retype(c)}`))]) {
-    assert.equal(signoffTableGap(signOff(rows), C), null, `the sign-off counts: ${JSON.stringify(signoffTableGap(signOff(rows), C))}`);
-    assert.equal(missingCriteriaRows(signOff(rows), C), null, 'no criterion is missing a row');
-    assert.deepEqual(outsideCriteriaRows(signOff(rows), C), [], 'a row placed by position is not an outside row');
+    const t = signOff(rows);
+    assert.deepEqual(signoffTableGap(t, C)?.criterion_ids, ['C1','C2','C3']);
+    assert.deepEqual(missingCriteriaRows(t, C)?.criterion_ids, ['C1','C2','C3']);
+    assert.deepEqual(outsideCriteriaRows(t, C), rows.map(r => r.criterion));
+    const grouped = descriptiveRowIndex(t, C);
+    assert.deepEqual(rows.map(r => grouped.get(r)), [0,1,2]);
   }
 });
 
-test('P-1b through the panel: a judge that signs off with a retyped complete table (mock-retyped-table) on a chain that requires a full table is counted, and the run passes', async () => {
+test('P-1b the same real mock retyping cannot sign off or buy a new call by its position', async () => {
   const config = { name: 'position-match', signoff: 'unanimous', maxRounds: 1, criteria: C, signoff_table: { required: true }, seats: { critics: [{ provider: 'mock', model: 'mock-retyped-table', lab: 'rt' }] } };
   setRepairPauses(false); setCache(null);
   const result = await runChain({ request: 'Plan a bake sale.', config, draft: 'REVISED MOCK DELIVERABLE', log: () => {} });
-  assert.equal(result.passed, true, `the retyped sign-off counts (gaps: ${JSON.stringify(result.signoffTableGaps ?? [])})`);
-  assert.equal((result.signoffTableGaps ?? []).length, 0, 'no table gap is recorded');
+  assert.equal(result.passed, false);
+  assert.deepEqual(result.signoffTableGaps.map(g => g.criterion_ids), [['C1','C2','C3']]);
+  assert.deepEqual(result.panelVerdicts.map(v => [v.verdict, v.reasked]), [['unheard',false]]);
 });
 
 test('P-2 pins: position never puts a verdict on a criterion its row does not fit: an incomplete table, swapped rows, a tie, a disagreeing number, an exact match at another position are all refused as today', () => {
@@ -65,13 +68,14 @@ test('P-3 a retyped FAILED row beside the judge\'s own failure for that criterio
   assert.equal((result.panelVerdicts || []).find(v => v.lab === 'seat-a')?.verdict, 'objected', `the seat's objection is recorded (${JSON.stringify(result.panelVerdicts)})`);
 });
 
-test('P-4 outsideCriteriaRows reads the same assignment: a retyped complete table has no outside rows, a row that fits nothing in an incomplete table still is one', () => {
-  assert.deepEqual(outsideCriteriaRows(signOff(C.map(c => row(retype(c)))), C), []);
+test('P-4 unbound retyped rows are reported outside the approved list', () => {
+  assert.deepEqual(outsideCriteriaRows(signOff(C.map(c => row(retype(c)))), C), C.map(retype));
   assert.deepEqual(outsideCriteriaRows(signOff([row(C[0]), row('Something else entirely about parking')]), C), ['Something else entirely about parking']);
 });
 
 test('P-5 pin (G5): a row shorter than 12 characters is never placed by position, the floor the text match puts on a contained text; a row the text match placed (its id) is not judged by length', () => {
   const S = ['The plan names a data store.', 'The plan lists the API routes with their methods.', 'The plan says how it is deployed.'];
   assert.equal(signoffTableGap(signOff([row('plan'), row(retype(S[1])), row(retype(S[2]))]), S)?.kind, 'missing_rows', '"plan" does not stand for criterion 1, even in a complete table at position 1');
-  assert.equal(signoffTableGap(signOff([row('C1'), row(retype(S[1])), row(retype(S[2]))]), S), null, 'the id "C1" is a text match, and the other two rows are placed by position');
+  assert.deepEqual(signoffTableGap(signOff([row('C1'), row(retype(S[1])), row(retype(S[2]))]), S)?.criterion_ids, ['C2','C3']);
+  assert.equal(signoffTableGap(signOff([row('C1'), row(S[1]), row('3. ' + S[2])]), S), null);
 });

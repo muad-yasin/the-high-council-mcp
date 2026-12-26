@@ -21,12 +21,15 @@
 // `check` catches an edit of one without the other and any edit before the last ledger line; it does not claim more.
 //   Functions: renderContractText, renderAmendmentText, renderContractMd, buildRecord, textOfRecord, contractState, loadVersion, loadCurrent, prepareLock, prepareAmendment, ensureGate,
 //              commitLock, commitAmendment, declineAmendment, requestAmendment, checkContract, showContract, amendedLine.
-import { closeSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { writeComplete } from './atomic-publication.js';
+import { closeSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, renameSync, unlinkSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join, basename } from 'node:path';
 import { sha256Of, canonicalJson, recordHash } from './thin-contract.js';
 import { requestGate, readGateAnswer, listGates, recordUse, recordDeclined, readLedger, appendEvent, textSha256 } from './gate.js';
 import { readRunFile, readRunJson } from './run-files.js';
+import { readRoute } from './route-store.js';
+import { checkedSource } from './delivery-files.js';
 import { lintContractDraft, MAX_TEXT_CHARS, OBLIGATION_ID } from './contract-lint.js';
 import { hiddenCharacterReport } from './return-path.js';
 import { stripLeadingBom } from './hidden-chars.js';
@@ -116,8 +119,14 @@ export function buildRecord({ run, version, supersedes = null, lockedAt, source,
 }
 
 /** What the run's report.json says the contract is made from (full-width hashes or null). A run with no thin contract (a stopped run, a 0.8.1 run) has nulls and the lock says "not recorded". */
+function thinSource(dir) {
+  const record = readRoute(dir);
+  return record?.route.creative ? checkedSource(dir, record).report.thin_contract
+    : readRunJson(dir, 'report.json')?.thin_contract;
+}
+
 export function sourceOf(runDir) {
-  const t = readRunJson(runDir, 'report.json')?.thin_contract;
+  const t = thinSource(runDir);
   const h = v => (typeof v === 'string' && HEX64.test(v) ? v : null);
   return { task_sha256: h(t?.task_sha256), criteria_sha256: h(t?.criteria_sha256), signed_text_sha256: h(t?.signed_text_sha256), thin_contract_sha256: h(t?.sha256) };
 }
@@ -208,14 +217,14 @@ export function writeNewFile(dir, name, text, hooks = {}) {
   const tmp = join(dir, `${name}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`);
   const fd = openSync(tmp, 'wx');
   try {
-    try { writeSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
+    try { writeComplete(fd, text); } finally { closeSync(fd); }
     hooks.beforeLink?.();
     try { linkSync(tmp, final); } catch (e) {
       if (e.code === 'EEXIST') return { exists: true };
       if (!['EPERM', 'ENOTSUP', 'EXDEV', 'ENOSYS'].includes(e.code)) throw e;
       let fd2;
       try { fd2 = openSync(final, 'wx'); } catch (e2) { if (e2.code === 'EEXIST') return { exists: true }; throw e2; }
-      try { writeSync(fd2, text); fsyncSync(fd2); } finally { closeSync(fd2); }
+      try { writeComplete(fd2, text); } finally { closeSync(fd2); }
     }
     syncDir(dir);
     return { ok: true };
@@ -230,7 +239,7 @@ function writeView(dir, name, text) {
   mkdirSync(dir, { recursive: true });
   const tmp = join(dir, `${name}.tmp-${process.pid}`);
   const fd = openSync(tmp, 'w');
-  try { writeSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
+  try { writeComplete(fd, text); } finally { closeSync(fd); }
   renameSync(tmp, join(dir, name));
   syncDir(dir);
 }
@@ -498,7 +507,7 @@ export function checkContract(runDir) {
   if (cur && cur.version === st.versions.length) {
     const view = readRunFile(dir, 'CONTRACT.md');
     if (view.text !== renderContractMd(cur)) bad.push(`${CONTRACT_DIR}/CONTRACT.md differs from the current record (it is a view of the record: council contract show <run> --md > <run>/contract/CONTRACT.md writes the right text)`);
-    const t = readRunJson(runDir, 'report.json')?.thin_contract;
+    const t = thinSource(runDir);
     // Audit fix cnc-contract F1: a contract locked from a thin contract (non-null source hashes) is checked against it. With report.json missing, unparseable or without a `thin_contract` there is no comparison
     // to make, and "cannot compare" is not "holds" (without a contract the same states exit 2): deleting the key together with an edit of the run's criteria used to pass. A contract locked with no source (null) is unchanged.
     if (!t && ['task_sha256', 'criteria_sha256', 'signed_text_sha256', 'thin_contract_sha256'].some(k => cur.source?.[k])) bad.push('source: the contract was locked from the thin contract in the run\'s report.json, which is missing, unreadable or no longer has a thin_contract: the plan the contract was locked from cannot be compared');

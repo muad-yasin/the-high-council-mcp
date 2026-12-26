@@ -140,7 +140,7 @@ test('ZR-4: with the run switch on an OpenRouter call carries provider.zdr and p
 });
 
 // NEW TEST (0.8.4 release chores, 11 Nov 2026: Muad, "blacklist PrimaLabs for Mimo"; C&C ruling: the request side subtracts the seat's own ignore from provider.only, as orderFor does for order, and the start check's counts agree with it).
-test('ZR-9: the zero-retention request carries none of the hosts the seat\'s own provider.ignore bans (the shipped MiMo seat: no PrimaLabs in provider.only); a seat that bans every listed host sends nothing; the start check counts without the banned hosts and names no stop for that case', async () => {
+test('ZR-9: the zero-retention request carries none of the hosts the seat\'s own provider.ignore bans (the shipped MiMo seat: no PrimaLabs in provider.only); a seat that bans every listed host sends nothing; the start check counts without the banned hosts and stops before earlier seats can spend', async () => {
   const ZR = await loadZR();
   const chain = JSON.parse(readFileSync(join(root, 'chains', 'plan-china-medium-council.json'), 'utf8'));
   const mimo = Object.values(chain.seats).flatMap(v => (Array.isArray(v) ? v : [v])).find(s => s?.provider === 'openrouter' && s.model === 'xiaomi/mimo-v2.6-pro');
@@ -154,13 +154,25 @@ test('ZR-9: the zero-retention request carries none of the hosts the seat\'s own
   const own = { provider: { ignore: ['h1'] } };
   assert.deepEqual(PIN.pinnedExtra(seatOf(own, 'a/one'), own, { promptTokens: 10, zeroRetention: ['h1/x', 'h1', 'h2'] }).provider.only, ['h2']);
   assert.throws(() => PIN.pinnedExtra(seatOf(own, 'a/one'), own, { promptTokens: 10, zeroRetention: ['h1/x', 'h1'] }), err => err instanceof PIN.ZeroRetentionNoHost);
-  // the start check: the same subtraction; "every listed host is banned" is not one of its reasons, so it names no stop (the call says it)
+  // Formerly this combination could pay an earlier seat before discovering the empty host list.
+  // Keep the independent request refusal above and require the start to detect it too.
   const H = (i, o) => ({ in: i, out: o });
   const table = { asOf: '2026-11-10', models: { 'a/one': { hosts: { 'h1/x': H(1, 1), h2: H(1, 1) }, safety_retention: 0 } } };
   const stopsOf = ignore => ZR.zeroRetentionStops([seatOf(ignore ? { provider: { ignore } } : undefined, 'a/one')], { table });
   assert.deepEqual(stopsOf(null), { stops: [], covered: 1, notCovered: 0 });
   assert.deepEqual(stopsOf(['h1']), { stops: [], covered: 1, notCovered: 0 }, 'one host is banned, one is left');
-  assert.deepEqual(stopsOf(['h1', 'h2']), { stops: [], covered: 1, notCovered: 0 }, 'every listed host is banned: no stop is named at the start');
+  const blocked = [{ model: 'a/one', why: 'all_ignored', count: 1 }];
+  assert.deepEqual(stopsOf(['h1', 'h2']), { stops: blocked, covered: 1, notCovered: 0 });
+  const denied = seatOf({ provider: { only: ['h1'], ignore: ['h1/x'] } }, 'a/one');
+  const current = { table, now: Date.parse('2026-11-11T00:00:00Z') };
+  const yes = ZR.resolveZeroRetention([denied, denied], { ...current, flag: 'on' });
+  assert.deepEqual(yes.stops, [{ ...blocked[0], count: 2 }]);
+  assert.match(yes.refusal, /provider\.ignore/);
+  assert.doesNotMatch(yes.refusal, /switch it off/);
+  assert.equal(ZR.resolveZeroRetention([denied], { ...current, flag: 'off' }).refusal, null);
+  const hidden = { asOf: table.asOf, models: { 'a/one': { hosts: { 'open-inference/x': H(1, 1) } } } };
+  assert.deepEqual(ZR.zeroRetentionStops([seatOf(undefined, 'a/one')], { table: hidden }).stops, blocked);
+  assert.throws(() => PIN.pinnedExtra(seatOf(undefined, 'a/one'), undefined, { zeroRetention: ['open-inference/x'] }), err => err instanceof PIN.ZeroRetentionNoHost);
   // the counts agree with the ban: the one host under the seat's own price limit is banned, so the host left is over it
   const priced = { asOf: '2026-11-10', models: { 'a/one': { hosts: { 'h1/x': H(0.5, 0.5), h2: H(5, 5) }, safety_retention: 0 } } };
   const pinSeat = ignore => seatOf({ provider: { max_price: { prompt: 1, completion: 1 }, ...(ignore ? { ignore } : {}) } }, 'a/one');

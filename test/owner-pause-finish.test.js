@@ -117,10 +117,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const waitFor = async (fn, what, ms = 30000) => { const t = Date.now(); while (Date.now() - t < ms) { if (fn()) return; await sleep(100); } throw new Error(`timed out waiting for ${what}`); };
 const projects = [];
 afterEach(() => { while (projects.length) projects.pop().done(); });
-function project(tag) {
+function project(tag, { handoff = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), `opf-${tag}-`));
   mkdirSync(join(dir, 'chains')); mkdirSync(join(dir, 'tasks'));
-  writeFileSync(join(dir, 'chains', 'seam.json'), JSON.stringify({ name: 'seam', signoff: 'unanimous', maxRounds: 3, estimate: { promptTokens: 500, draftTokens: 500, critiqueTokens: 200 },
+  writeFileSync(join(dir, 'chains', 'seam.json'), JSON.stringify({ name: 'seam', ...(handoff && { handoff }), signoff: 'unanimous', maxRounds: 3, estimate: { promptTokens: 500, draftTokens: 500, critiqueTokens: 200 },
     seats: { criteria: { provider: 'mock', model: 'mock-criteria' }, builder: { provider: 'mock', model: 'mock-builder', lab: 'a' }, reviser: { provider: 'mock', model: 'mock-builder', lab: 'a' }, critics: [{ provider: 'mock', model: `mock-critic-script-xo-opf-${tag}`, lab: 'c1' }] } }));
   writeFileSync(join(dir, 'tasks', 't.md'), '# A plan\n\nPlan a pot of tea.\n');
   const hold = join(dir, 'hold'); const env = { PATH: process.env.PATH, HOME: dir, COUNCIL_MOCK_HOLD_FILE: hold };
@@ -132,8 +132,8 @@ function project(tag) {
   projects.push(p);
   return p;
 }
-async function pausedRun(tag) {
-  const p = project(tag);
+async function pausedRun(tag, options) {
+  const p = project(tag, options);
   const child = spawn(process.execPath, [join(root, 'src', 'cli.js'), '--chain', 'seam', '--task', 'tasks/t.md'], { cwd: p.dir, env: p.env });
   let out = ''; child.stdout.on('data', d => { out += d; }); child.stderr.on('data', d => { out += d; });
   const exited = new Promise(res => child.on('exit', code => res(code)));
@@ -333,6 +333,59 @@ test('OPF-13 (a crash after the pause_finished line): the line is on the ledger 
   assert.equal(p.files().some(f => PASS2.test(f)), false, 'nothing of pass 2');
   assert.equal(p.json('run.json').roundChoices, undefined, 'no choice was taken from the command line: the ledger alone ended the run');
   // (named, not covered: the variant in which the stop marker was already cleared before the crash; the settle then finds no untaken request and writes nothing either)
+});
+
+test('interrupted owner pause keeps acceptance with the person when only the ledger survived', async () => {
+  const { recordPauseSettled } = await import('../src/gate.js');
+  const p = await pausedRun('person', { handoff: true });
+  const settled = recordPauseSettled(p.runDir(), { event: 'pause_finished', requestSeq: 1, choice: 'finish_now', pass: 2 });
+  assert.equal(settled.ok, true);
+  const resumed = p.cli(['--resume', p.runDir()]);
+  assert.equal(resumed.status, 22, resumed.stdout + resumed.stderr);
+  const rep = p.json('report.json');
+  assert.equal(p.json('run.json').roundChoices, undefined);
+  assert.deepEqual([rep.stop.kind, rep.stop.relayed, rep.delivered_text.same_as_signed], ['owner_pause', undefined, true]);
+  const call = async args => (await session(p.dir, [{ name: 'stop_decide', arguments: { run: p.id, ...args } }]))[0];
+  const q = await call({ step: 'quote' });
+  assert.ok(q.gate && q.shown && q.objections.length, JSON.stringify(q).slice(0, 360));
+  const own = await call({
+    step: 'accept', gate: q.gate, shown: q.shown, reason: 'Nothing here changes the plan.', advisor: 'none', advisor_said: '',
+    objections: q.objections.map(id => ({ id, person_test: {
+      session: { person: 'no', unsettled_by_record: false, preference: false, reason: 'A fact.' },
+      advisor: { person: 'no', unsettled_by_record: false, preference: false, reason: 'no advisor' },
+    } })),
+  });
+  assert.equal(p.json('report.json').acceptance, undefined);
+  assert.equal(q.requires_user, true);
+  assert.equal(own.requires_user, true);
+  assert.equal(p.events().includes('gate_answered'), false);
+  const person = await call({ step: 'accept', gate: q.gate, shown: q.shown, person_words: 'Yes, accept the plan as it stands.' });
+  assert.equal(person.error, undefined);
+  assert.equal(p.json('report.json').acceptance.relayed, true);
+});
+
+test('a saved choice cannot relabel a typed owner finish as relayed', async () => {
+  const { recordPauseSettled } = await import('../src/gate.js');
+  const p = await pausedRun('typed');
+  assert.equal(recordPauseSettled(p.runDir(), { event: 'pause_finished', requestSeq: 1, choice: 'finish_now', pass: 2 }).ok, true);
+  const meta = p.json('run.json');
+  meta.roundChoices = [{ stop: 'owner_pause:0:2', choice: 'finish_now', kind: 'owner_pause', overseer_round: 0, add: 0, actor: 'person', channel: 'session', relayed: true, request_seq: 1 }];
+  writeFileSync(join(p.runDir(), 'run.json'), JSON.stringify(meta));
+  const r = p.cli(['--resume', p.runDir()]);
+  assert.equal(r.status, 22, r.stdout + r.stderr);
+  assert.equal(p.json('report.json').stop.relayed, undefined);
+});
+
+test('the final record alone can reserve acceptance for the person, even with no copy of their stop choice', () => {
+  const report = { delivered_text: { same_as_signed: true } };
+  const cases = [
+    { stop: { kind: 'owner_pause', chosen: 'finish' } },
+    { stop_kind: 'owner_pause' },
+    { pauses: [{ finished: { choice: 'finish_now', pass: 2 } }] },
+    { stop: { kind: 'layer_bound', relayed: true, chosen: 'finish' } },
+  ];
+  for (const facts of cases) assert.equal(sessionMayAccept({ report: { ...report, ...facts }, meta: {} }).why, 'person_stop');
+  assert.equal(sessionMayAccept({ report: { ...report, pauses: [{ finished: null, taken: { pass: 2 } }] }, meta: {} }).ok, true);
 });
 
 test('OPF-14 (parity G1: the relayed mark comes from the LEDGER): a finish_now relayed at the owner\'s pause ends the run; with run.json\'s roundChoices REMOVED (what a crash between the settle and the choice flush leaves), the finished stop still reads as relayed (pauseFinishedFor reads the answered stop gate of the ledger); the control: a typed finish-now reads as not relayed with the same removal', async () => {

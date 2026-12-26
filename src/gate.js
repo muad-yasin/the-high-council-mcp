@@ -306,15 +306,53 @@ export function pauseFinishRelayedFromLedger(runDir, pass, choice, finishedSeq) 
  * 0.8.4 (Q9): whether gate `gateId` holds the person's RELAYED `choice` at THIS found-secret pause (`stopId` = secretGateStopId): approved on the person-only stop gate, on the session channel, with the person's words (and these words, when given). The ledger is the only authority, never run.json:
  * a later sitting that carries a recorded relayed finish checks it here before it says the finish was relayed. No time limit (the sitting after a session's handoff comes later than the ten minutes the first read allows). -> null | { gate, person_words, at }.
  */
-export function relayedSecretAnswerOf(runDir, gateId, stopId, choice, personWords = null) {
+export function relayedSecretAnswerOf(runDir, gateId, stopId, choice, personWords = null, pause = null) {
   if (typeof gateId !== 'string' || !gateId) return null;
   const ledger = readLedger(runDir);
   if (!ledger.ok || ledger.lines.some(l => l.event === 'stop_answer_closed' && l.gate === gateId)) return null;   // fail closed: a closed answer (the run did not take it) is never a relayed choice
   const st = readGateAnswer(runDir, gateId, {});
   const ok = st.status === 'approved' && st.gate?.kind === STOP_DECISION_KIND && st.gate.stop?.person_only === true && st.gate.stop.id === stopId
     && st.answer?.channel === SESSION_CHANNEL && st.answer.stop_answer?.relayed === true && st.answer.stop_answer.choice === choice && typeof st.answer.person_words === 'string' && (personWords === null || st.answer.person_words === personWords);
+  if (pause !== null && !sameSecretScope(ledger.lines, gateId, pause)) return null;
   return ok ? { gate: gateId, person_words: st.answer.person_words, at: st.answer.ts } : null;
 }
+// A pause id identifies the prompt. Also bind the set of per-run value
+// hashes the person was asked to allow. The ledger stores only the digest.
+function secretScope(pause) {
+  if (!pause || typeof pause.label !== 'string' || typeof pause.stop !== 'string'
+      || !Array.isArray(pause.values) || pause.values.length === 0
+      || pause.values.some(h => typeof h !== 'string' || !/^[0-9a-f]{32}$/.test(h))) return null;
+  return sha256Hex(JSON.stringify([pause.stop, pause.label, pause.phase, [...new Set(pause.values)].sort()]));
+}
+
+function sameSecretScope(lines, gateId, pause) {
+  const digest = secretScope(pause);
+  return !!digest && lines.some(l => l.event === 'gate_requested' && l.gate === gateId && l.secret_scope === digest);
+}
+
+export function currentSecretQuote(runDir, gateId) {
+  const ledger = readLedger(runDir);
+  return ledger.ok && sameSecretScope(ledger.lines, gateId, readSecretStop(runDir));
+}
+
+// A file alone cannot approve a value for a non-terminal resume. Older
+// unbound approvals and terminal overrides stay with the terminal.
+export function savedSecretChoicesMatch(runDir, meta) {
+  if (meta?.allowSecretShaped === true) return false;
+  const hashes = meta?.secretAllow?.hashes;
+  if (!Array.isArray(hashes) || !hashes.length) return true;
+  if (!Array.isArray(meta.relayedSecretChoices)) return false;
+  const permitted = new Set();
+  for (const choice of meta.relayedSecretChoices) {
+    if (choice?.choice !== 'continue' || choice.relayed !== true || choice.via !== 'session'
+        || typeof choice.person_words !== 'string' || typeof choice.stop !== 'string') continue;
+    if (relayedSecretAnswerOf(runDir, choice.stop_gate, secretGateStopId(choice), 'continue', choice.person_words, choice)) {
+      for (const hash of choice.values) permitted.add(hash);
+    }
+  }
+  return hashes.every(h => permitted.has(h));
+}
+
 /** The person's finish-now on record for THIS stop (by its hash), or null; null too when the ledger cannot be read (fail closed: nothing is applied from a record that cannot be verified). */
 export function budgetFinishRecordFor(runDir, stopSha256) {
   const ledger = readLedger(runDir);
@@ -873,7 +911,9 @@ export function requestGate(runDir, { kind, textPath, price = null, seats = [], 
         ...meta, meta_sha256: metaSha256(meta), requested_at: new Date(t).toISOString(), expires_at: new Date(expires).toISOString(), answer: null,
       };
       // REQUESTER MARK (6d, 19 Okt): only a gate the SESSION asked for may be answered by the session; absent = a person's (every older line). On the hash-chained ledger line, not in the view file.
-      const line = append('gate_requested', { gate: id, kind, text: record.text, sha256: record.sha256, bytes: record.bytes, meta_sha256: record.meta_sha256, expires_at: record.expires_at, ...(requestedBy === 'session' ? { requested_by: 'session' } : {}) });
+      const pause = kind === STOP_DECISION_KIND && record.stop?.id?.startsWith('secret_pause:') ? readSecretStop(runDir) : null;
+      const scope = pause && secretGateStopId(pause) === record.stop.id ? secretScope(pause) : null;
+      const line = append('gate_requested', { gate: id, kind, text: record.text, sha256: record.sha256, bytes: record.bytes, meta_sha256: record.meta_sha256, expires_at: record.expires_at, ...(scope ? { secret_scope: scope } : {}), ...(requestedBy === 'session' ? { requested_by: 'session' } : {}) });
       record.seq = line.seq;
       // If this write fails the gate is in the ledger without a view: it reads `invalid`
       // (gate_record_unreadable) and cannot be answered, and a new gate can be requested.
@@ -1081,7 +1121,8 @@ export function answerGate(runDir, gateId, { channel, shownSha256, decision, act
           }
           if (secretGate) {   // 0.8.4 (Q9): a found-secret pause is read from its own record, never from a partial report; the choice must be one the terminal takes at this pause (phase and label), and the record must be THIS pause (fail closed)
             const pause = readSecretStop(runDir);
-            if (!pause || secretGateStopId(pause) !== record.stop.id) return refuse('stop_not_readable', `a relayed choice at a credential-shaped pause is checked against the pause it answers, and this run's pause record cannot be read or is not the pause of gate ${gateId}. Nothing was recorded.`);   // A-DRAFT (LAD-Q9-3)
+            if (!pause || secretGateStopId(pause) !== record.stop.id
+                || !sameSecretScope(lines, gateId, pause)) return refuse('stop_not_readable', `a relayed choice at a credential-shaped pause is checked against the pause it answers, and this run's pause record cannot be read or is not the pause of gate ${gateId}. Nothing was recorded.`);   // A-DRAFT (LAD-Q9-3)
             if (!secretChoicesOf(pause).includes(parsed.answer.choice)) return refuse('choice_not_taken_here', `choice must be one of ${secretChoicesOf(pause).join(', ')}: that is what the terminal takes at this pause. Nothing was recorded.`);   // A-DRAFT (LAD-Q9-4)
             if (parsed.answer.rounds !== undefined) return refuse('rounds_not_here', "a credential-shaped pause has no review-round limit to change. Nothing was recorded.");   // A-DRAFT (LAD-Q9-4)
           }

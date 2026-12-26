@@ -8,6 +8,28 @@
     "runId", "chain", "task", "fromRun", "criteria", "passed", "outcome", "lastCritique", "signoff",
     "challenge", "allocator", "proposals", "dropouts", "debate", "disputes", "totals", "maxUsd", "stages"
   ],
+  "allOf": [
+    {
+      "if": { "anyOf": [
+        { "required": ["stoppedBy"], "properties": { "stoppedBy": { "const": "price_refused" } } },
+        { "required": ["stop"], "properties": { "stop": { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "price_refused" } } } } }
+      ] },
+      "then": { "required": ["partial", "stoppedBy", "stop"], "properties": {
+        "stoppedBy": { "const": "price_refused" },
+        "stop": { "type": "object", "properties": { "kind": { "const": "price_refused" } } }
+      } }
+    },
+    {
+      "if": { "anyOf": [
+        { "required": ["stoppedBy"], "properties": { "stoppedBy": { "const": "conflict" } } },
+        { "required": ["stop"], "properties": { "stop": { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "conflict" } } } } }
+      ] },
+      "then": { "required": ["partial", "stoppedBy", "stop"], "properties": {
+        "stoppedBy": { "const": "conflict" },
+        "stop": { "type": "object", "properties": { "kind": { "const": "conflict" } } }
+      } }
+    }
+  ],
   "properties": {
     "schemaVersion": {
       "x-stability": "stable",
@@ -348,7 +370,7 @@
           "pass_reason": { "type": "string", "description": "0.8.4, additive: on a row with verdict `passed` of a chain that reviews one critic per round (no `signoff: unanimous`) whose `freedoms.pass` is set: the reason the critic gave for declining to judge the draft (capped); the plan was not revised after it; the next round's critic, if there was one, read it unchanged." },
           "envelope": { "enum": ["missing", "wrong_id"], "description": "Present only on an unheard row of a run that used the verdict envelope (see `verdict_envelope`), and only when the reply was a complete JSON object that carried no review_id and draft_id for this call (`missing`) or ids that were not this call's (`wrong_id`). A reply that was cut off, ended by an error, ran out of reasoning or was not a JSON object at all keeps its `reason_code` and has no `envelope`: its absence never means the ids were fine. `reason_code` keeps its own value." },
           "no_answer": { "type": "string", "description": "Present only on an unheard seat whose reply was cut off at its cap after spending its tokens on thinking and carried no text: \"no answer: thinking used the whole cap\". The seat is unheard (an unreadable non-pass), never a pass. Added in 0.8.1." },
-          "table_gap": { "type": "object", "description": "Present only on an unheard seat refused for an incomplete sign-off table (reason_code INCOMPLETE_TABLE, chains with signoff_table.required): what the table lacked. Added in 0.8.2.", "required": ["kind", "criterion_ids"], "properties": { "kind": { "enum": ["no_table", "missing_rows", "no_evidence", "unreadable_verdict"] }, "criterion_ids": { "type": "array", "items": { "type": "string" } }, "table_rows": { "type": "integer" }, "criteria_total": { "type": "integer" } } },
+          "table_gap": { "type": "object", "description": "Present only on an unheard seat refused for an incomplete sign-off table (reason_code INCOMPLETE_TABLE, chains with signoff_table.required): what the table lacked. Added in 0.8.2.", "required": ["kind", "criterion_ids"], "properties": { "kind": { "enum": ["no_table", "missing_rows", "no_evidence", "unreadable_verdict", "unbound_rows"] }, "criterion_ids": { "type": "array", "items": { "type": "string" } }, "table_rows": { "type": "integer" }, "criteria_total": { "type": "integer" } } },
           "reasked": { "type": "boolean", "description": "True if a re-ask call was made for this seat this round. False otherwise, even when its first reply was not counted." },
           "carried": { "type": "boolean", "description": "Present and true when the seat was not asked this round: the draft was byte-identical to the last round's, where this seat was heard and clean, and only the unheard seat(s) were asked again (0.7.9). Absent otherwise." },
           "layer": { "type": "integer", "minimum": 1, "description": "0.8.3: the layer the seat sits in. Present only on a layered chain. A seat whose layer was not asked in a round has NO row here for that round; `layers` records it as not_asked." },
@@ -930,9 +952,24 @@
     "stop": {
       "x-stability": "experimental",
       "type": "object",
-      "required": ["kind", "pass", "overseer_round"],
+      "required": ["kind"],
+      "if": { "properties": { "kind": { "const": "price_refused" } } },
+      "then": { "required": ["seat", "seatKeys", "labels", "label", "skippable"] },
+      "else": {
+        "if": { "properties": { "kind": { "const": "conflict" } } },
+        "then": { "required": ["pass", "conflicts"] },
+        "else": { "required": ["pass", "overseer_round"] }
+      },
       "properties": {
-        "kind": { "enum": ["overseer_cap", "layer_bound", "stall_stop", "early_finish", "owner_pause", "secret_pause", "budget_stop"], "description": "budget_stop (0.8.4, a closed enum widened: a reader that validates `kind` strictly must accept it): the person chose --finish at the spending limit; the run ended not agreed after the final read, before the stage in `label` was paid for. `cap_name` names the cap when per-provider caps were armed. overseer_cap and layer_bound: a limit the run stopped at. stall_stop (0.8.4, a closed enum widened: a reader that validates kind strictly must accept it): objections stood unchanged through the stall window of their judges' verdicts and cannot be passed up (the top layer holds one; no pass is left; the chain keeps no answer-back list or does not ask its judges to rate; or the next pass is a ladder pass, which does not pass a plan up); `why`, `top_layer` and `stalled` say which; the run is resumable and the person chooses to continue (only while a pass is left, see `pass_left`: the stalled objections are counted afresh and no overseer round is added) or to finish; from seven used overseer rounds (`rounds`) it presents as the hard stop (only the person decides there; the same choices are offered). owner_pause (0.8.4, a closed enum widened): the person or the handler session asked the running run to pause between two passes (`council pause`) and it stopped before pass `pass` started; `request_seq` names the ledger request; it is resumable by a plain `council --resume`, exits 23, and is NOT a limit. early_finish (added in 0.8.3, a closed enum widened: a reader that validates kind strictly must accept it): the run FINISHED early at the session's proposal with the overseer layer's yes; it is NOT agreement (passed false, outcome not widened, exit 22). secret_pause (0.8.4, a closed enum widened): the run was paused at a credential-shaped string in a prompt, the person chose --finish and then --continue, and the pass loop ended at the paused stage (`label`) instead of asking it; the ordinary not-agreed ending ran after it. The report carries `stop` in this case on any chain, layered or not." },
+        "seat": { "type": "string" },
+        "seatKeys": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "labels": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "skippable": { "type": "boolean" },
+        "conflicts": { "type": "array", "minItems": 1, "items": {
+          "type": "object", "required": ["n", "ids"],
+          "properties": { "n": { "type": "integer", "minimum": 1 }, "ids": { "type": "array", "minItems": 2, "items": { "type": "string" } } }
+        } },
+        "kind": { "enum": ["overseer_cap", "layer_bound", "stall_stop", "early_finish", "owner_pause", "secret_pause", "budget_stop", "price_refused", "conflict"], "description": "budget_stop (0.8.4, a closed enum widened: a reader that validates `kind` strictly must accept it): the person chose --finish at the spending limit; the run ended not agreed after the final read, before the stage in `label` was paid for. `cap_name` names the cap when per-provider caps were armed. overseer_cap and layer_bound: a limit the run stopped at. stall_stop (0.8.4, a closed enum widened: a reader that validates kind strictly must accept it): objections stood unchanged through the stall window of their judges' verdicts and cannot be passed up (the top layer holds one; no pass is left; the chain keeps no answer-back list or does not ask its judges to rate; or the next pass is a ladder pass, which does not pass a plan up); `why`, `top_layer` and `stalled` say which; the run is resumable and the person chooses to continue (only while a pass is left, see `pass_left`: the stalled objections are counted afresh and no overseer round is added) or to finish; from seven used overseer rounds (`rounds`) it presents as the hard stop (only the person decides there; the same choices are offered). owner_pause (0.8.4, a closed enum widened): the person or the handler session asked the running run to pause between two passes (`council pause`) and it stopped before pass `pass` started; `request_seq` names the ledger request; it is resumable by a plain `council --resume`, exits 23, and is NOT a limit. early_finish (added in 0.8.3, a closed enum widened: a reader that validates kind strictly must accept it): the run FINISHED early at the session's proposal with the overseer layer's yes; it is NOT agreement (passed false, outcome not widened, exit 22). secret_pause (0.8.4, a closed enum widened): the run was paused at a credential-shaped string in a prompt, the person chose --finish and then --continue, and the pass loop ended at the paused stage (`label`) instead of asking it; the ordinary not-agreed ending ran after it. The report carries `stop` in this case on any chain, layered or not." },
         "why": { "enum": ["revisions", "unheard", "top_layer", "last_pass", "climb_not_shown", "ladder_next", "final_read"], "description": "layer_bound: `revisions` = the layer used all the revisions it is allowed in one overseer round, `unheard` = a seat of it stayed silent for too many passes in a row. stall_stop (0.8.4): `top_layer` = the top layer holds at least one of the stalled objections, `last_pass` = it holds none and no pass is left, `climb_not_shown` = a pass is left but the stall is not passed up because the chain does not keep the answer-back list or its judges are not asked to rate (the layer above would not be shown the climb), `ladder_next` = the next pass is a ladder pass, which does not pass a plan up. layer_bound (0.8.4): `final_read` = no seat of the top layer gave a usable reply to the final read, so nobody has read the final plan; the run stopped there, resumable, and ends only after a read." },
         "top_layer": { "type": "integer", "minimum": 1, "description": "stall_stop and layer_bound final_read only (0.8.4): the number of the chain's top layer." },
         "attempt": { "type": "integer", "minimum": 0, "description": "layer_bound final_read only (0.8.4): 0 at the first stop; each continue that reads again and finds nobody makes the next stop one higher." },
@@ -1079,7 +1116,7 @@
       "x-stability": "experimental",
       "type": "array",
       "description": "Sign-offs refused because the per-criterion table was not full (a row for every criterion, each with evidence and a verdict that says MET or FAILED), on a chain with signoff_table.required. Present only when there was one. The seat counted as unheard (an abstention), never as consent. Added in 0.8.2.",
-      "items": { "type": "object", "required": ["round", "lab", "kind", "criterion_ids"], "properties": { "round": { "type": "integer" }, "lab": { "type": "string" }, "stage": { "type": "string" }, "kind": { "enum": ["no_table", "missing_rows", "no_evidence", "unreadable_verdict"] }, "criterion_ids": { "type": "array", "items": { "type": "string" } }, "table_rows": { "type": "integer" }, "criteria_total": { "type": "integer" } } }
+      "items": { "type": "object", "required": ["round", "lab", "kind", "criterion_ids"], "properties": { "round": { "type": "integer" }, "lab": { "type": "string" }, "stage": { "type": "string" }, "kind": { "enum": ["no_table", "missing_rows", "no_evidence", "unreadable_verdict", "unbound_rows"] }, "criterion_ids": { "type": "array", "items": { "type": "string" } }, "table_rows": { "type": "integer" }, "criteria_total": { "type": "integer" } } }
     },
     "outside_criteria_rows": {
       "x-stability": "experimental",
@@ -1104,7 +1141,15 @@
       "type": "object",
       "required": ["sha256", "signed_off"],
       "description": "0.8.2 (A3/F1): the run's last draft when the review rounds end: its sha256 and whether the panel signed it (in a round where no seat could be heard the draft was shown but nobody read it). When it did not, label is 'not_accepted' and open_objections says how many objections were still open. On a layered chain, round is the latest round in which that draft was put to the panel, or null if it never was (a run can end before its last draft is put to the panel). On a chain without layers, round is the last panel round, or null if none ran. Present on a finished run. `passed` is not touched by any of this.",
-      "properties": { "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }, "round": { "type": ["integer", "null"] }, "signed_off": { "type": "boolean" }, "label": { "enum": ["not_accepted"] }, "open_objections": { "type": "integer" } }
+      "properties": { "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }, "round": { "type": ["integer", "null"] }, "signed_off": { "type": "boolean" }, "label": { "enum": ["not_accepted"] }, "open_objections": { "type": "integer" },
+        "open_at_finish": { "type": "array", "items": {
+          "type": "object", "required": ["id", "lab", "criterion", "problem"],
+          "properties": {
+            "id": { "type": "string", "pattern": "^O-[0-9a-f]{8}(?:#r?[0-9]+)?$" },
+            "lab": { "type": ["string", "null"] }, "criterion": { "type": "string", "minLength": 1 }, "problem": { "type": ["string", "null"] }
+          }
+        } }
+      }
     },
     "delivered_text": {
       "x-stability": "experimental",
@@ -1409,7 +1454,7 @@
     },
     "stoppedBy": {
       "x-stability": "experimental",
-      "enum": ["budget", "user", "client_cancel", "wall_clock", "overseer_cap", "layer_bound", "stall_stop", "owner_pause"],
+      "enum": ["budget", "user", "client_cancel", "wall_clock", "overseer_cap", "layer_bound", "stall_stop", "owner_pause", "price_refused", "conflict"],
       "description": "report-partial.json only: what stopped the run. `overseer_cap` and `layer_bound` (0.8.3): a layered run used all its allowed overseer rounds and the top layer still objected, or a layer needed more than its allowed revisions, or a seat of a layer stayed silent for too many passes in a row; it is resumable, NOT agreed, and exits 23 (the `stop` object says which). `stall_stop` (0.8.4): objections stood unchanged through the stall window and cannot be passed up (the top layer holds one; no pass is left; the chain keeps no answer-back list or does not ask its judges to rate; or the next pass is a ladder pass, which does not pass a plan up); it is resumable, NOT agreed, exits 23 and waits for the person's choice (the `stop` object says which). `owner_pause` (0.8.4): the person or the handler session asked the running run to pause between two passes (`council pause`); it is resumable by a plain `council --resume`, exits 23, and is not a limit. `budget` is the per-run spend cap (--max-usd; exit 4). `user`, `client_cancel` and `wall_clock` were the stops of an advice call (exit 18, 0.8.1); the advice add-on was removed in 0.8.4, so no run writes them now, and a partial report an earlier version wrote can still carry one. A reader must ignore a value it does not know. Added in 0.7.7; values added in 0.8.1."
     },
     "stoppedAtStage": {

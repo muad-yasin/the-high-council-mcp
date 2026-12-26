@@ -16,12 +16,15 @@
 // writes nothing but a new sibling run folder. It keeps no ledger, no index, and no record of
 // which runs have been replayed - that fact, if ever wanted, is derivable from which
 // `<run-dir>.replay-*` sibling folders exist on disk.
+import { hasRoute } from './route-store.js';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
 import { join, dirname, basename, resolve } from 'node:path';
 import { runChain, setCache } from './chain.js';
 import { fingerprintInputs } from './cache-integrity.js';
 import { foldSupersededInto } from './stage-cache.js';
 import { reportJsonShape, renderBoardMd } from './report-shape.js';
+import { recordPlanChecks } from './record-plan-checks.js';
+import { sideSettings } from './saved-run-settings.js';
 import { taskHashOf } from './scope-freeze.js';
 import { computeVerdictDiff } from './verdict-diff.js';
 import { outdatedChainHint } from './chain-name.js';
@@ -87,6 +90,7 @@ export async function runCouncilReplay(runDir, {
   onReady = null,
   prepareConfig = c => c,
 } = {}) {
+  if (hasRoute(runDir)) throw new Error('Unsupported run revision');
   const runMeta = readJson(join(runDir, 'run.json'));
   const originalReport = readJson(join(runDir, 'report.json'));
 
@@ -105,7 +109,8 @@ export async function runCouncilReplay(runDir, {
     );
   }
 
-  const config = prepareConfig(loadChainConfig(chainsDir, runMeta.chain));
+  const saved = sideSettings(loadChainConfig(chainsDir, runMeta.chain), runMeta);
+  const config = prepareConfig(saved.config, runMeta);
   log(`council-replay: replaying ${runDir} (chain "${runMeta.chain}") against today's roster`);
 
   const startedAt = new Date().toISOString();
@@ -113,7 +118,7 @@ export async function runCouncilReplay(runDir, {
   const side = onReady ? await onReady({ dir: replayDirFor(runDir, date), config, fingerprint: fingerprintInputs(taskText, config), taskText }) : null;
   let result;
   try {
-    result = await runChain({ request: taskText, config, log, ...(side?.onStage ? { onStage: side.onStage } : {}) });
+    result = await runChain({ request: taskText, config, ladderRounds: saved.typedReads, log, ...(side?.onStage ? { onStage: side.onStage } : {}) });
     if (side?.unverified?.length) result.unverifiedReplays = side.unverified;
     if (side) foldSupersededInto(result, replayDirFor(runDir, date));
   } catch (err) {
@@ -124,12 +129,14 @@ export async function runCouncilReplay(runDir, {
   } finally {
     if (side) setCache(null);
   }
+  const replayDir = replayDirFor(runDir, date);
+  mkdirSync(replayDir, { recursive: true });
+  recordPlanChecks(replayDir, { result, task: taskText, log });
   const newReport = reportJsonShape({ runId: replayRunId, chain: config.name, task: runMeta.task, taskCwd: runMeta.cwd || workDir, taskText, startedAt, result, config, verdictEnvelope: side?.envelope === true });
 
   const diff = computeVerdictDiff(originalReport, newReport);
 
-  const replayDir = replayDirFor(runDir, date);
-  mkdirSync(replayDir, { recursive: true });
+
   writeFileSync(join(replayDir, 'report.json'), JSON.stringify(newReport, null, 2));
   writeFileSync(join(replayDir, 'deliverable.md'), result.deliverable || '');
   const board = renderBoardMd({ runId: replayRunId, result });
@@ -139,6 +146,7 @@ export async function runCouncilReplay(runDir, {
     originalRunDir: resolve(runDir),
     originalChain: runMeta.chain,
     replayedAt: date.toISOString(),
+    ...saved.record,
   }, null, 2));
 
   return { replayDir, report: newReport, diff };

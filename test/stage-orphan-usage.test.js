@@ -70,11 +70,18 @@ test('OR-3 if the orphan cannot be set aside the stage is NOT run again (a refus
 
 test('OR-4 the resumed SITTING counts the orphan payment toward its own cap: a resume that stops at a tiny cap before the stage re-runs reports the orphan in what it had spent', () => withOrphan(o => {
   const criteria = readJson(join(o.run, 'criteria.usage.json')).usd;
+  const before = runSpentUsd(o.run);
+  const later = ['critique-1', 'revise-1', 'critique-2'].reduce((sum, label) =>
+    sum + readJson(join(o.run, label + '.usage.json')).usd, 0);
+  assert.ok(later > 0);
+  near(before, criteria + o.buildUsd + later, 'the orphan and the three later calls all survived');
   const r = sh(o.dir, ['--resume', o.run, '--max-usd', '0.01']);
   assert.equal(r.status, 4, r.stdout + r.stderr);
   const stop = readJson(join(o.run, 'STOPPED-budget.json'));
   assert.equal(stop.stoppedAt, 'build');
-  near(stop.spentUsd, criteria + o.buildUsd, 'spent at the stop = the cached criteria stage + the orphan payment (red before the fix: the criteria stage alone)');
+  near(stop.spentUsd - later, criteria + o.buildUsd, 'the orphan remains charged exactly once');
+  near(stop.spentUsd, before, 'stopping at build must not lose the payments for later stages');
+  near(runSpentUsd(o.run), before, 'the archived file still contributes to the same folder total');
 }));
 
 // ONE copy of the stage cache (T2-1 commit 2): the main run and both side runs build it with makeStageCache; the warning words the cache writes live in src/stage-cache.js and nowhere else in src/

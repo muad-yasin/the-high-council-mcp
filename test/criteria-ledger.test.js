@@ -37,12 +37,15 @@ test('missingCriteriaRows: a reply with no table, or a run with no criteria, is 
   assert.equal(missingCriteriaRows(null, CRITERIA), null);
 });
 
-test('missingCriteriaRows: the match tolerates case, quoting, a trailing full stop, a trimmed or extended row, and an id', () => {
+test('missingCriteriaRows: display decoration and IDs bind, a new clause stays unresolved', () => {
   const rows = [
     row('`the plan names a data store`'),                                            // case, backticks, no full stop
     row('The plan lists the API routes with their methods. (see section 4)'),        // extended
     row('C3'),                                                                       // the id itself
   ];
+  assert.deepEqual(missingCriteriaRows({ meets: true, criteria: rows }, CRITERIA)?.criterion_ids, ['C1','C2']);
+  rows[0] = row('`The plan names a data store`');
+  rows[1] = row(CRITERIA[1]);
   assert.equal(missingCriteriaRows({ meets: true, criteria: rows }, CRITERIA), null);
   // A short row that merely appears inside a long criterion does not count (shorter side < 12 chars).
   const m = missingCriteriaRows({ meets: true, criteria: [row('plan'), row(CRITERIA[1]), row(CRITERIA[2])] }, CRITERIA);
