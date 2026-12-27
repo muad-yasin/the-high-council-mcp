@@ -58,9 +58,12 @@ export function stageInstructionsOf(needsText, promptRecordText) {
 
 // Render a verified record for its current channel. Wording stays with
 // the caller. A page is cut only after building the whole signed body.
-export function renderPausedStage(dir, context, stage, directions, { maxChars, part = 1 } = {}) {
-  const request = stageRequest(dir, context, stage);
-  const { system, user, askedFor, repair, answerWith, ticket, channel, textRequests } = request;
+export function renderPausedStage(dir, context, stage, directions, paging) {
+  return renderStagePage(stageRequest(dir, context, stage), directions, paging);
+}
+
+export function renderStagePage(request, directions, { maxChars, part = 1 } = {}) {
+  const { stage, system, user, askedFor, repair, answerWith, ticket, channel, textRequests } = request;
   const how = directions({ stage, answerWith, ticket, channel, repair: repair?.marker.kind });
   requireRoute(typeof how === 'string' && how.trim(), 'Missing directions');
   let body;
@@ -70,7 +73,7 @@ export function renderPausedStage(dir, context, stage, directions, { maxChars, p
     body = render({ ...repair.marker, label: stage, askedFor, how: how + '\n\n',
       original: repair.original, system: request.shownSystem ?? system });
   } else {
-    body = `# External stage: ${stage}\n\n${how}\n\n${askedForSentence(askedFor)}${needsRequestsBlock(textRequests)}${externalStageBlock()}## System prompt\n\n${system}${USER_HEAD}${user}`;
+    body = `# External stage: ${stage}\n\n${how}\n\n${askedForSentence(askedFor)}${needsRequestsBlock(textRequests)}${request.packetOnly ? '' : externalStageBlock()}## System prompt\n\n${system}${USER_HEAD}${user}`;
   }
   const whole = withIntegrityFooter(body);
   const chars = Array.from(whole);

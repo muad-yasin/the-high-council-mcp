@@ -42,6 +42,25 @@ function fixture(t) {
   return dir;
 }
 
+test('a changed request or claim after publication still closes the first read', t => {
+  for (const file of ['build.claim.json', 'NEEDS-build.md']) {
+    const dir = fixture(t);
+    move(dir, 'unpublished', body);
+    assert.equal(firstSubmissionProblem(dir), null);
+    const original = read(dir, file);
+    write(dir, file, file === 'build.claim.json'
+      ? { claimed_by: 'another peer' }
+      : withIntegrityFooter('# External stage: build\n\nDifferent request.\n'));
+    const before = [read(dir, body), read(dir, bill), read(dir, source)];
+    assert.match(firstSubmissionProblem(dir), /build\.md/, file);
+    assert.throws(() => recover(dir));
+    assert.throws(() => makeStageCache({ dir }).get('build'), e => e.controlFlow === true);
+    assert.deepEqual([read(dir, body), read(dir, bill), read(dir, source)], before);
+    write(dir, file, original);
+    assert.equal(firstSubmissionProblem(dir), null);
+  }
+});
+
 test('a passive read cannot expose the private copy or install the committed reply', t => {
   const dir = fixture(t);
   write(dir, '.thc-publish-exposed', 'unfinished');
@@ -156,4 +175,180 @@ test('only two names of the exact archived file can complete a cut-short move', 
     assert.equal(read(old, name), 'Same bytes.');
     assert.equal(existsSync(live), false);
   }
+});
+
+// An explicit resume supplies the current request inputs. The private
+// copy is evidence, never authority to run or to spend.
+function recoverCurrent(dir, patch = {}) {
+  const close = acquireRunLock(dir);
+  const current = { taskHash: '7fc0d46be04a', fingerprint: 'd'.repeat(12), ...patch };
+  try { return recoverSubmissions(dir, close, current); } finally { close(); }
+}
+
+function privateOnly(t) {
+  const dir = fixture(t);
+  move(dir, bill, 'previous-bill');
+  assert.equal(existsSync(join(dir, body)), false);
+  return dir;
+}
+
+test('the private record can restore both derived files only on the original authorized request', t => {
+  const dir = privateOnly(t);
+  const receipt = read(dir, source);
+  assert.match(JSON.parse(receipt).savedSha256, /^[a-f0-9]{64}$/);
+  assert.equal(publicationIssue(dir), null);
+  assert.throws(() => recover(dir));
+  assert.equal(readRunFile(dir, source).missing, true);
+  assert.throws(() => makeStageCache({ dir }).get('build'));
+  for (const patch of [{ fingerprint: 'a'.repeat(12) }, { taskHash: 'changed' }, { contextHash: 'later' }]) {
+    assert.throws(() => recoverCurrent(dir, patch));
+    assert.equal(existsSync(join(dir, body)), false);
+    assert.equal(existsSync(join(dir, bill)), false);
+  }
+  assert.ok(recoverCurrent(dir).has('build'));
+  recoverCurrent(dir);
+  assert.equal(give(dir).acknowledged, true);
+  assert.equal(read(dir, bill), read(dir, 'previous-bill'));
+  assert.equal(read(dir, source), receipt);
+  assert.equal(read(dir, body), reply);
+  assert.ok(!readdirSync(dir).some(f => f.includes('.late.')));
+});
+
+test('exact explicit re-entry also checks the previous answer, claim and attribution before writing usage', t => {
+  const dir = privateOnly(t);
+  const claim = read(dir, 'build.claim.json');
+  for (const [value, options] of [[reply, { ...writer, claimedBy: 'another peer' }],
+    [reply, { ...writer, declaredAnswer: null }], [reply + ' ', writer]]) {
+    assert.throws(() => submitStageAnswer(dir, 'build', value, options));
+    assert.equal(read(dir, 'build.claim.json'), claim);
+    assert.equal(existsSync(join(dir, bill)), false);
+    assert.equal(existsSync(join(dir, body)), false);
+  }
+  give(dir);
+  assert.equal(read(dir, bill), read(dir, 'previous-bill'));
+  assert.equal(read(dir, body), reply);
+});
+
+for (const [label, apply] of [
+  ['equal length text', o => { o.text = o.text.replace('door', 'desk'); }],
+  ['author', o => { o.usage.answered_by.model = 'changed'; }],
+  ['claim', o => { o.origin.claim = null; }],
+  ['falsely paid', o => { o.usage.usd = 1; }],
+  ['producer', o => { o.origin.code = '0'.repeat(64); }],
+  ['repair', o => { o.repair = true; }],
+  ['missing checksum', o => { delete o.savedSha256; }],
+]) {
+  test('a change before publication is not permission to re-create a receipt, ' + label, t => {
+    const dir = privateOnly(t);
+    const record = JSON.parse(read(dir, source));
+    apply(record);
+    write(dir, source, record);
+    assert.throws(() => recoverCurrent(dir));
+    assert.throws(() => give(dir));
+    assert.equal(existsSync(join(dir, bill)), false);
+    assert.equal(existsSync(join(dir, body)), false);
+    assert.equal(read(dir, source), JSON.stringify(record));
+  });
+}
+
+test('a concurrent usage record or answer is never replaced by recovery', t => {
+  for (const target of [bill, body]) {
+    const dir = privateOnly(t);
+    const content = target === bill ? JSON.stringify({ usd: 1 }) : 'Other arrival.';
+    write(dir, target, content);
+    assert.throws(() => recoverCurrent(dir));
+    assert.equal(read(dir, target), content);
+    assert.equal(existsSync(join(dir, target === bill ? body : bill)), false);
+  }
+});
+
+test('a historical pair still needs its separate usage commitment', async t => {
+  const dir = privateOnly(t);
+  const { externalUsage } = await import('../src/submission-record.js');
+  const record = JSON.parse(read(dir, source));
+  delete record.savedSha256;
+  write(dir, source, record);
+  assert.throws(() => recoverCurrent(dir));
+  write(dir, bill, externalUsage(record));
+  move(dir, source, 'old-copy');
+  assert.throws(() => recoverCurrent(dir));
+  assert.throws(() => submitStageAnswer(dir, 'build', reply + ' ', writer));
+  give(dir);
+  assert.equal(read(dir, source), read(dir, 'old-copy'));
+  assert.equal(read(dir, body), reply);
+});
+
+function withPackagedFlag(t) {
+  const prior = Object.getOwnPropertyDescriptor(process, 'pkg');
+  Object.defineProperty(process, 'pkg', { configurable: true, value: {} });
+  t.after(() => {
+    if (prior) Object.defineProperty(process, 'pkg', prior);
+    else delete process.pkg;
+  });
+}
+
+test('with packaged mode simulated, a completed answer can enter the original build once', t => {
+  withPackagedFlag(t);
+  const dir = fixture(t);
+  move(dir, 'unpublished', body);
+  const before = [read(dir, source), read(dir, bill)];
+  const saved = JSON.parse(before[0]);
+  assert.equal(saved.origin.code, null);
+  assert.equal(Object.hasOwn(sittingEntry(), 'code_sha256'), false);
+  assert.ok(recoverCurrent(dir).has('build'));
+  assert.equal(read(dir, body), reply);
+  assert.deepEqual([read(dir, source), read(dir, bill)], before);
+  assert.match(saved.origin.executableSha256, /^[a-f0-9]{64}$/);
+});
+
+test('with packaged mode simulated, an interruption after private publication keeps its producer', t => {
+  withPackagedFlag(t);
+  const dir = privateOnly(t);
+  const prior = read(dir, source);
+  delete process.pkg;
+  assert.throws(() => recoverCurrent(dir));
+  assert.throws(() => give(dir));
+  assert.equal(existsSync(join(dir, bill)), false);
+  assert.equal(existsSync(join(dir, body)), false);
+  Object.defineProperty(process, 'pkg', { configurable: true, value: {} });
+  assert.ok(recoverCurrent(dir).has('build'));
+  assert.equal(give(dir).acknowledged, true);
+  assert.equal(read(dir, bill), read(dir, 'previous-bill'));
+  assert.equal(read(dir, source), prior);
+  assert.equal(read(dir, body), reply);
+});
+
+test('a relocated complete copy does not acknowledge the same submission under different authority', t => {
+  const dir = fixture(t);
+  move(dir, 'unpublished', body);
+  const other = mkdtempSync(join(tmpdir(), 'resume-elsewhere-'));
+  t.after(() => rmSync(other, { recursive: true, force: true }));
+  const replica = join(other, dir.split(/[/\\]/).at(-1));
+  mkdirSync(replica);
+  for (const name of readdirSync(dir)) write(replica, name, read(dir, name));
+  const before = readdirSync(replica).sort().map(f => [f, read(replica, f)]);
+  assert.throws(() => recoverCurrent(replica));
+  assert.throws(() => give(replica));
+  assert.deepEqual(readdirSync(replica).sort().map(f => [f, read(replica, f)]), before);
+  assert.equal(give(dir).acknowledged, true);
+});
+
+test('a different or unidentified executable cannot recover a saved submission by version alone', async t => {
+  const { privateSubmission } = await import('../src/submission-record.js');
+  withPackagedFlag(t);
+  const dir = privateOnly(t);
+  const prior = read(dir, source);
+  for (const digest of [null, '0'.repeat(64)]) {
+    const { savedSha256, ...original } = JSON.parse(prior);
+    if (digest === null) delete original.origin.executableSha256;
+    else original.origin.executableSha256 = digest;
+    write(dir, source, privateSubmission(original));
+    assert.throws(() => recoverCurrent(dir));
+    assert.throws(() => give(dir));
+    assert.equal(existsSync(join(dir, bill)), false);
+    assert.equal(existsSync(join(dir, body)), false);
+  }
+  write(dir, source, prior);
+  assert.ok(recoverCurrent(dir).has('build'));
+  assert.equal(read(dir, body), reply);
 });

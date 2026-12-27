@@ -24,6 +24,17 @@ test('P-1 a complete retyping in order still groups descriptive failures, but ca
   }
 });
 
+test('an ordinary required review can return the exact titles already carrying their IDs', async () => {
+  const criteria = ['C1 The plan names an owner', 'C2 The plan has a rollback'];
+  const config = { name: 'exact-titles', signoff: 'unanimous', maxRounds: 1, criteria,
+    signoff_table: { required: true }, seats: { critics: [{ provider: 'mock', model: 'mock-critic-cut-signoff-then-fits', lab: 'rt' }] } };
+  setRepairPauses(false); setCache(null);
+  const result = await runChain({ request: 'Plan a bake sale.', config, draft: 'REVISED MOCK DELIVERABLE', log: () => {} });
+  assert.equal(result.passed, true);
+  assert.deepEqual(result.panelVerdicts.map(v => [v.verdict, v.reasked]), [['signed_off', false]]);
+  assert.equal(result.signoffTableGaps?.length || 0, 0);
+});
+
 test('P-1b the same real mock retyping cannot sign off or buy a new call by its position', async () => {
   const config = { name: 'position-match', signoff: 'unanimous', maxRounds: 1, criteria: C, signoff_table: { required: true }, seats: { critics: [{ provider: 'mock', model: 'mock-retyped-table', lab: 'rt' }] } };
   setRepairPauses(false); setCache(null);

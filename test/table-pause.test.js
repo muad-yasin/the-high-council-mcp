@@ -4,7 +4,7 @@
 // tree without them each test fails on its own rather than the file failing to load.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
@@ -171,6 +171,35 @@ test('a table repair cannot restore a verdict on a contrary requirement or an ex
     const original = reply(other);
     assert.deepEqual(acceptanceFor(marker, original, original), { ok: true, changed: [] });
     assert.equal(acceptanceFor(marker, original, reply(criterion)).ok, false, other);
+  }
+});
+
+test('a saved table repair must preserve the identity of the destination as well as the original', async t => {
+  const { acceptRepair, tableRowsAcceptance } = await import('../src/near-json.js');
+  const original = JSON.stringify({ ...EXACT, criteria: [row('C1'), row('C2')] });
+  for (const [titles, ok] of [
+    [['C2', 'C1'], false],
+    [['C1 The plan names an owner', 'C2 The plan has a rollback'], true],
+    [['Keep copies.', 'Keep copies.'], false],
+  ]) {
+    const text = JSON.stringify({ ...EXACT, criteria: titles.map(title => row(title)) });
+    const path = mkdtempSync(join(tmpdir(), 'saved-labels-'));
+    t.after(() => rmSync(path, { recursive: true, force: true }));
+    const answer = join(path, LABEL + '.md');
+    writeFileSync(answer, original);
+    const usage = JSON.stringify({ usd: 0.01, promptHash: 'first', inputsFingerprint: FP });
+    writeFileSync(join(path, LABEL + '.usage.json'), usage);
+    setAsideOriginal({ runDir: path, label: LABEL, promptHash: 'first', fingerprint: FP,
+      kind: 'table_rows', criteria: titles, rows: [1, 2] });
+    writeFileSync(answer, text);
+    acceptRepair(path, LABEL);
+    const cache = makeStageCache({ dir: path, fingerprint: FP });
+    if (ok) assert.equal(cache.get(LABEL, 'first').text, text);
+    else assert.throws(() => cache.get(LABEL, 'first'), { code: 'UNBOUND_TABLE_REPAIR', controlFlow: true });
+    assert.equal(tableRowsAcceptance(original, text, titles, [1, 2]).ok, ok);
+    assert.equal(readFileSync(answer, 'utf8'), text);
+    assert.equal(readFileSync(join(path, 'originals', LABEL + '.1.md'), 'utf8'), original);
+    assert.equal(readFileSync(join(path, LABEL + '.usage.json'), 'utf8'), usage);
   }
 });
 

@@ -52,9 +52,15 @@ test('--spend reads the same before and after report.json exists: the symptom th
   assert.equal(runSpentUsd(dir), before);
 });
 
-test('an older report (no totals.unreplayedUsd) is read with the orphans added; a report with no stages array is read as it was', () => {
+test('an older report adds orphans and a bare total must cover unlinked usage', () => {
   const dir = folder({ 'a.usage.json': u(0.1, 'r1'), 'b.usage.json': u(0.2, 'r2'), 'panel-3-x-reask1.usage.json': u(0.3, 'r3'), 'report.json': { chain: 'c', stages: rows, totals: { usd: 0.1 + 0.2 } } });
   assert.equal(runSpendOf(dir).usd, 0.1 + 0.2 + 0.3);
-  const bare = folder({ 'a.usage.json': u(99), 'report.json': { chain: 'c', totals: { usd: 3.5 } } });
-  assert.equal(runSpendOf(bare).usd, 3.5);
+  // CHANGED ACCEPTED TEST. The older assertion discarded the larger
+  // payment when the report lacked a stage list. Keep the known floor
+  // and flag the conflict, without adding two unlinked figures together.
+  for (const [amount, usd, unknownFiles] of [[0.25, 3.5, []], [3.5, 3.5, []], [99, 99, ['report.json']]]) {
+    const bare = folder({ 'a.usage.json': u(amount), 'report.json': { chain: 'c', totals: { usd: 3.5 } } });
+    assert.deepEqual(runSpendOf(bare), { usd, unknownFigures: unknownFiles.length, unknownFiles });
+    assert.equal(runSpentUsd(bare), usd);
+  }
 });

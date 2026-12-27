@@ -17,7 +17,8 @@ import { BLOCKING_SEVERITIES } from './security-review.js';
 import { deriveRunStatus, waitingStages, ARTIFACTS_BLOCKED_FILE, RUN_FOLDER } from './run-status.js';
 import { acquireRunLock, RunLockedError } from './run-lock.js';
 import { checkPublication } from './atomic-publication.js';
-import { publicationIssue, recoverSubmissions } from './submission-recovery.js';
+import { publicationIssue, recoverSubmissions, recordRepairUse } from './submission-recovery.js';
+import { recoverStageMove } from './stage-archive.js';
 import { hasRoute } from './route-store.js';
 import { unsupported, unsupportedRun } from './unsupported-run.js';
 import { currentStageSession } from './stage-client.js';
@@ -58,7 +59,7 @@ import { pauseAtApproval, recordApproved, completeUsedGates } from './excerpt-pa
 import { needsRequestsBlock } from './text-requests.js';
 import { readExcerpts, liveExcerpts, excerptsReportEntry, externalStageBlock } from './excerpt-record.js';
 import { gapPlanOf, recordPlanChecks } from './record-plan-checks.js';
-import { ladderExpectedWords, ladderUpperWords, summarise, tokensLine, formatUsd, priceOf, priceProblemOf, estimateChainRows, rowBillsThroughCap, priceTableLines, DEFAULT_ESTIMATE, SEAT_DEFAULT_MAX_TOKENS, smallestCapThatPasses, needsPrice, projectStage } from './cost.js';
+import { ladderExpectedWords, ladderUpperWords, summarise, tokensLine, formatUsd, priceOf, priceProblemOf, estimateChainRows, rowBillsThroughCap, priceTableLines, DEFAULT_ESTIMATE, SEAT_DEFAULT_MAX_TOKENS, smallestCapThatPasses, needsPrice, projectStage, wouldBreach } from './cost.js';
 import { providerNames, envKeyName, keyFor, isKeyOptional, call, setOpenRouterSessionId, isRetryable, setRequestDeadlineAt, failureFactsOf, causeClassOf } from './providers.js';
 import { recordBudgetFinish, budgetFinishRecordFor, budgetPlainFinishRunState, budgetFinishStandsForContinue, capScopeSha256, relayedAnswersOf, declinedBySessionOf, rulingsOf, gatesOfKind, runCapAuthority, recordExcerptSwitchOn, excerptSwitchOf, excerptApprovalWaiting, excerptApprovalStops, requestGate, readGateAnswer, recordExcerptsRecorded, EXCERPT_APPROVAL_KIND, EXCERPTS_MAX, SHOWN_LINES_MAX, EXCERPT_LINE_NUMBER_MAX, readLedger as readGateLedger } from './gate.js';
 import { writeStoppedMarker, writeAtomic, stoppedFileOf, STOP_CAUSES, readStoppedMarker, isRoundStop, isAdviceFolder } from './stop-files.js';
@@ -67,7 +68,7 @@ const sha256Hex = text => createHash('sha256').update(text, 'utf8').digest('hex'
 import { DEMO_REQUEST } from './mock-demo.js';
 import { billedFieldsOf, discardedFieldOf } from './billed-facts.js';
 import { foldProviderReportedInto } from './provider-reported.js';
-import { foldCountedInto, countedSummaryOf, estimatedPartWords, countedRecordsOf, orphanSettledIdsOf } from './counted-spend.js';
+import { foldCountedInto, countedSummaryOf, estimatedPartWords, orphanSettledIdsOf } from './counted-spend.js';
 import { readCompletedRun, generateDigestText, writeDigest } from './dissent-digest.js';
 import { deniedReasonsOf, DeniedModel } from './denied-models.js';
 import { spendReport, costToday, treeIsAbandoned, usageSpendOf } from './spend.js';
@@ -85,7 +86,7 @@ import { parseCriteriaFile } from './criteria-kinds.js';
 import { lintCriteria } from './criteria-lints.js';
 import { keyEnvValue, keySource, keyProblem } from './key-env.js';
 import { applyEnvFile, envFilePathFor } from './env-file.js';
-import { resolveRun, recordedRouteOf, routeRecord, savedRoutingProblem, KEY_STOPS } from './resolve-run.js';      // 0.8.4 the Claude route: the one place a chain gets its route (src/claude-route.js decides, src/resolve-run.js orders the steps)
+import { resolveRun, recordedRouteOf, routeRecord, savedRoutingProblem, reviewReplayProblem, KEY_STOPS } from './resolve-run.js';      // 0.8.4 the Claude route: the one place a chain gets its route (src/claude-route.js decides, src/resolve-run.js orders the steps)
 import { routedSeatsWithoutWindow, skippedRoomLines } from './context-window.js';
 import { routeLines, resumeStopLines, readClaudeRouteSetting, sessionStopsLines } from './claude-route.js';
 import { resolveZeroRetention, zeroRetentionLines, readZeroRetentionSetting, zdrTableFor } from './zero-retention.js';
@@ -117,11 +118,11 @@ import { handlerRetagsOf } from './handler-retags.js';
 import { makeStageCache, writeSideStage, foldSupersededInto, endpointField } from './stage-cache.js';
 import { foldUnreplayedInto } from './unreplayed.js';
 import { moneySectionOf } from './board-money.js';
-import { supersededSpendOf, supersededStagesOf, recordLostCharge, recordCall } from './superseded.js';
+import { supersededSpendOf, supersededStagesOf, recordLostCharge, recordCall, costFolderProblem } from './superseded.js';
 import { idSlipRepairNeedsBody, repairNeedsBody, setAsideOriginal, tableRepairNeedsBody } from './near-json.js';
 import { taskHashOf, checkFrozenScope, contextHashOf, checkFrozenContext } from './scope-freeze.js';
 import { lockBlock, checkLock, checksOf } from './criteria-lock.js';
-import { runSpentUsd } from './spend.js';
+import { costOfRun, runSpentUsd } from './spend.js';
 import { withdrawalLedger } from './withdrawal-ledger.js';
 import { schemaVersionWarning } from './schema-version.js';
 import { forecastCost } from './cost-forecast.js';
@@ -208,7 +209,7 @@ import { stripDeclined } from './draft-disputes.js';
 import { SCOPE_LEDGER_FILE } from './scope-ledger.js';
 import { piiModeSetting } from './pii-mode.js';
 import { unpricedSeats } from './unpriced.js';
-import { openReservations, unsettledReservations, unsettledUsd } from './spend-reservations.js';
+import { RESERVATIONS_FILE, openReservations, unsettledReservations, unsettledUsd } from './spend-reservations.js';
 import { capSpentOf } from './spend.js';   // DUALCAP 4c1/4c2: what a run folder recorded through ONE cap (one copy, shared with run-budget.js)
 import { checkContract } from './contract-record.js';
 import { builderSection, builderTaskBlock, checkFailuresOf } from './handoff-contract-text.js';
@@ -439,6 +440,64 @@ const sideDryRun = argv.includes('--dry-run');
 // before anything is read; the stray-word refusal below stays the last one.
 // D1: set by recordCallOrCharge (below) when a paid call's cost could not be recorded; declared up here with the other state the subcommand blocks use, because those blocks run before the later top-level declarations are evaluated.
 let recordFailedWho = null;   // set once by recordCallOrCharge; the exit handler it installs says the reply was written only when the command is about to exit 0
+// A-DRAFT. An existing run may have its archive on another filesystem.
+function earlierPaymentIssue(prior) {
+  if (prior.uncertain) {
+    return 'An older receipt could represent a separate payment. Keep all files and reconcile it with the original call record or restore a verified backup before spending again.';
+  }
+  // A-DRAFT
+  if (prior.unknownFigures) return 'Earlier costs could not be read completely. Keep the run intact. Check the spend report and restore the missing records from a verified backup before spending again.';
+}
+
+function checkRecording(dir, stage = false, seat = null) {
+  const problem = checkPublication(dir) || costFolderProblem(dir, { probe: true, stage });
+  if (problem) { console.error(problem); process.exit(2); }
+  if (seat) postRunPayments(dir, seat);
+}
+
+function postRunPayments(dir, seat) {
+  const prior = costOfRun(dir);
+  const price = priceOf(seat.provider, seat.model);
+  const problem = (price?.in > 0 || price?.out > 0) && earlierPaymentIssue(prior);
+  if (problem) { console.error(problem); process.exit(2); }
+  return prior;
+}
+
+// Derive the hold and the amount from the very same reads under the
+// run lock. Recheck post-run work after the gate as well as before it.
+function armEarlierPayments(dir, { seat, mirror } = {}) {
+  const prior = seat ? postRunPayments(dir, seat) : costOfRun(dir, { active: true });
+  // A new sitting normally clears the stop. Do not lose the only
+  // remaining evidence of a past payment, even on a side command.
+  if (!seat && (prior.stopConflict || (prior.stopped && prior.unknownFiles.includes(RESERVATIONS_FILE)))) {
+    console.error(earlierPaymentIssue(prior));
+    // Keep the budget exit when the recorded stage also exceeds the
+    // selected ceiling. Raising it does not repair the missing evidence.
+    const stop = prior.stopped;
+    const projected = stop?.gateStageUsd ?? stop?.projectedStageUsd;
+    const state = budgetState();
+    const bucket = stop?.capName ? state.caps?.[stop.capName] : state;
+    const spent = stop?.capName ? stop.capSpentUsd : prior.usd;
+    const limited = Number.isFinite(stop?.spentUsd) && Number.isFinite(spent) && spent >= 0
+      && Number.isFinite(projected) && projected >= 0
+      && wouldBreach({ spent, projected, cap: bucket?.cap }).breach;
+    process.exit(limited ? 4 : 2);
+  }
+  const sink = openReservations(dir, { mirror, usageById: true, afterReport: !!seat && prior.reported });
+  if (seat) countEarlierSpend(prior.usd);
+  else restoreEarlierSpend(prior.records, prior.pending);
+
+  // The separate worst-case fallback for a call already made must
+  // remain available. Refuse only before another priced request.
+  const problem = earlierPaymentIssue(prior);
+  setReservationSink({ ...sink, reserve(call) {
+    const blocked = problem || costFolderProblem(dir);
+    if (blocked) throw new Error(blocked);
+    return sink.reserve(call);
+  } });
+  return prior;
+}
+
 function refuseSideJson(who) {
   if (sideDryRun && argv.includes('--json')) { console.error(`${who}: --json cannot be used with --dry-run here: the dry run prints text, so the option would be ignored. Nothing was run and nothing was spent.`); process.exit(2); }
 }
@@ -1126,7 +1185,6 @@ if (argv[0] === 'handoff' || (argv[0] === 'contract' && argv[1] === 'draft')) {
   sideGateOrExit(hConfig, everySeatOf(hConfig), hMeta.cwd || work);
   // The cap: the run's own, with what the folder has already cost counted toward it - a run stopped at a
   // $1 cap does not get a fresh $7. --max-usd N is a total for the run, as on --resume; `none` lifts it.
-  const hSpent = runSpentUsd(hRunDir);
   const hCapArg = flag('max-usd', null);
   let hCap;
   if (hCapArg === 'none' || hCapArg === 'off') hCap = null;
@@ -1137,6 +1195,7 @@ if (argv[0] === 'handoff' || (argv[0] === 'contract' && argv[1] === 'draft')) {
   else hCap = Number(process.env.MAX_USD_PER_RUN) > 0 ? Number(process.env.MAX_USD_PER_RUN) : DEFAULT_MAX_USD;
   // T5b: a PAID handoff / contract draft on a run that is not a tree member waits for a limit a person types (the gate page of 14 Oct 2026): the run's saved cap, MAX_USD_PER_RUN and the $12 default are not the limit, `--max-usd N` is only the suggestion on the
   // screen, and `none` is not offered. A member keeps its claim and its lifetime cap (above, unchanged); a free seat (mock, ollama, external) keeps the flag. The order stays lock -> prompt -> key scan -> policy gate -> unpriced refusal -> typed limit -> cap.
+  checkRecording(hRunDir, false, hSeat);
   const hGateConfig = { name: hChain, seats: { handoff: hSeat } };
   let hGateDir = null;
   if (!hMeta.tree && chainIsPaid(hGateConfig)) {
@@ -1166,8 +1225,7 @@ if (argv[0] === 'handoff' || (argv[0] === 'contract' && argv[1] === 'draft')) {
     }
   }
   setBudgetOrExit(hCap);
-  setReservationSink(openReservations(hRunDir, hMirror ? { mirror: hMirror } : {})); // 0.8.2 item 8b: this call's reservation is on disk before it is sent (src/spend-reservations.js)
-  countEarlierSpend(hSpent);
+  const { usd: hSpent } = armEarlierPayments(hRunDir, { seat: hSeat, mirror: hMirror });
   console.log(`${who}: ${hDraft.name} of ${hRunId} -> ${hSeat.provider}/${hSeat.model}${hState.signedOff ? '' : ` (the run ${hState.reason}${draftMode ? '' : ': the file will say the plan was not signed off'})`}; cap ${hCap === null ? 'none' : formatUsd(hCap)}, ${formatUsd(hSpent)} already spent`);
   // FX-1: a call that fails after it was sent (it may be billed) is charged on disk, as in a run.
   setChargeHook(c => recordLostCharge(hRunDir, c.label, c));
@@ -1498,6 +1556,16 @@ if (argv[0] === 'digest') {
     if (providerArg === true || modelArg === null || modelArg === true) { console.error('digest: --provider needs --model (the model to call). Nothing was sent.'); process.exit(2); }
     // CR-6A-003: an external seat answers by hand and this one call cannot pause for it (the pause is control flow the digest lets through), so it used to end in a stack trace after the run folder was read. Refused here, before anything is sent or written.
     if (providerArg === 'external') { console.error('digest: --provider external is not available: an external seat is answered by hand and a digest call cannot pause for it. Name a provider that answers by itself with --provider and --model, or leave --provider out to get the free template. Nothing was sent.'); process.exit(2); }
+    if (!sideDryRun) {
+      // Counting and allocating a reservation id must see the same sitting.
+      try {
+        acquireRunLock(runDir);
+        report = readCompletedRun(runDir);
+      } catch (err) {
+        console.error('digest: ' + err.message);
+        process.exit(err instanceof RunLockedError ? EXIT_RUN_LOCKED : 2);
+      }
+    }
     // T5b: a digest on a PAID seat waits for a limit a person types (the call is the first and only one, so its screen is built where its prompt is known, inside digestCall below); `--max-usd N` is then only the suggestion and `none` is not offered.
     // A digest on a free seat needs no flag any more (nothing to cap); a number given for it still caps it.
     const capArg = flag('max-usd', null);
@@ -1536,10 +1604,8 @@ if (argv[0] === 'digest') {
     let digestGateDir = null;
     // what a digest call must have in place before it is sent: the earlier spend of the folder counted, the reservation sink, the lost-charge hook (unchanged from before T5b; for a paid seat it runs after the limit is typed)
     const armDigestBudget = cap => {
-      const spent = runSpentUsd(runDir);
       setBudgetOrExit(cap);
-      setReservationSink(openReservations(runDir));
-      countEarlierSpend(spent);
+      armEarlierPayments(runDir, { seat });
       setChargeHook(c => recordLostCharge(runDir, c.label, c));
     };
     if (!sideDryRun) {
@@ -1548,6 +1614,7 @@ if (argv[0] === 'digest') {
       refuseUnpricedOrExit(digestStandIn, digestCap, { paidStart: digestPaid, roleLabel: 'digest' });   // before the `none` refusal: an unpriced seat is exit 5 whatever the flag said
       if (digestPaid && (capArg === 'none' || capArg === 'off')) { console.error('--max-usd none is not offered: a limit is a number a person types. Nothing was started.'); process.exit(2); }
       if (digestPaid) usdLimitOrExit();   // T9: an unreadable limit is refused here, before digestCall makes the gate folder
+      checkRecording(runDir, false, seat);
       if (!digestPaid) armDigestBudget(digestCap);
     }
     // T5b: the policy's spend limit (max_usd_per_run) is judged on the digest CALL's own figure, the one `digest --dry-run` prints (projectStage), in BOTH branches of the gate above: with a readable chain that gate priced the run's whole chain again and never the digest, and with the one-seat
@@ -1650,17 +1717,19 @@ else {
 // keeps and what is left. Returns the stage writer. Rule 8b stands: a folder with nothing or only reservations is simply reused; one with stage files is resumed; report.json means finished (refused by the caller).
 function armSideRun(what, dir, config, fingerprint) {
   mkdirSync(dir, { recursive: true });
-  try { acquireRunLock(dir); } catch (err) {
+  let lease;
+  try { lease = acquireRunLock(dir); } catch (err) {
     if (err instanceof RunLockedError) { console.error(`${what}: ${err.message} Nothing was run.`); process.exit(2); }
     throw err;
   }
+  checkRecording(dir, true);
+  recoverStageMove(dir, lease, fingerprint);
+  armEarlierPayments(dir);
   for (const f of ['STOPPED-budget.json', 'STOPPED-budget.md', PARTIAL_REPORT_FILE, PARTIAL_BOARD_FILE, PARTIAL_DELIVERABLE_FILE]) { if (existsSync(join(dir, f))) rmSync(join(dir, f)); }
   const unfinished = unfinishedSideSummary(dir, config);
-  restoreEarlierSpend(countedRecordsOf(dir), unsettledReservations(dir));
-  setReservationSink(openReservations(dir));
   setChargeHook(c => recordLostCharge(dir, c.label, c));   // CR-1D-001: a call that fails after it was sent (billed, unreadable) or a discarded thinking attempt leaves its charge in THIS folder, as on a run and on --resume: the next sitting and --spend count it
   const unverified = [];
-  setCache(makeStageCache({ dir, fingerprint, unverified }));
+  setCache(makeStageCache({ dir, lease, fingerprint, unverified }));
   const envelope = sideEnvelopeFlag(dir, !!unfinished, !!held('verdictEnvelopeSection')); // E3b unit three: src/verdict-envelope.js
   setEnvelopeStore(fileEnvelopeStore(dir)); // E3b unit three: the reply-identity records of a side run live in ITS folder, beside its stage files
   setEnvelopeInForce(envelope);
@@ -1998,7 +2067,10 @@ function recordCallOrCharge(runDir, label, rec, { seat, system, user }, who, mir
     const why = err?.code || err?.message || 'unknown';
     const worst = projectStage(seat, { system, user });
     let line;
-    if (!(worst > 0)) {
+    if (err.published) {
+      // A-DRAFT
+      line = who + ': the cost record is visible but its durability is uncertain (' + why + '). Keep the run and check the recorded amount before continuing.';
+    } else if (!(worst > 0)) {
       line = `${who}: the call was made, but its cost could not be recorded (${why}). Its seat is priced at $0.00, so this run's total is unchanged.`;
     } else {
       // read back, not assumed: a tree member's mirror can refuse AFTER the run-file line is written (that line stays, charged)
@@ -2018,7 +2090,7 @@ function recordCallOrCharge(runDir, label, rec, { seat, system, user }, who, mir
       recordFailedWho = who;
       // a success that could not be recorded is not a success: the command went on to write what it paid for, and only if it is about to exit 0 (the reply was written) does it say so and turn the exit into 16. A cut-off or empty reply exits non-zero
       // by its own path with its own sentence ("nothing was written"), so the claim is never made there.
-      process.on('exit', code => { if (code === 0) { console.error(`${recordFailedWho}: the reply above was written. This command exits 16 only because the cost of the call could not be recorded.`); process.exitCode = EXIT_RUN_FAILED; } });
+      process.on('exit', code => { if (code === 0) { console.error(err.published ? recordFailedWho + ': the reply was written. Check the cost record before continuing.' : `${recordFailedWho}: the reply above was written. This command exits 16 only because the cost of the call could not be recorded.`); process.exitCode = EXIT_RUN_FAILED; } });
     }
     return null;
   }
@@ -3866,14 +3938,18 @@ try {
 }
 // Main runs can pause on a paid reply for a repair, even with no
 // external seats. Check before a request can leave this sitting.
-const publicationError = checkPublication(runDir);
-if (publicationError) { console.error(publicationError); process.exit(2); }
+checkRecording(runDir, true);
 // Recover before rewriting the run for a new sitting. Use exactly the
 // inputs the cache will see, including the saved off-ladder round bound.
 if (resumeMeta?.rounds && !ladderEff) setRounds(config, resumeMeta.rounds);
 const cacheFingerprint = fingerprintInputs(rawTaskTextForCacheFingerprint, claudeRoute !== 'anthropic' ? { ...claudeRouting.unrouted, ...config, seats: claudeRouting.unrouted.seats, ...(claudeRouting.unrouted.preflight !== undefined ? { preflight: claudeRouting.unrouted.preflight } : {}), ...(claudeRouting.unrouted.prompt_cache !== undefined ? { prompt_cache: claudeRouting.unrouted.prompt_cache } : {}) } : config);      // a session route may drop `prompt_cache` (no seat is left that can use it): the fingerprint still reads the chain as written, so a mode change keeps every finished stage. The unrouted chain is spread FIRST so the keys keep the chain's own order (JSON.stringify is order-sensitive: a key put back at the end of the object hashes differently; found by test/session-caching.test.js SC-2 on the merged tree)
 let recoveredStages;
 if (resumeMeta) {
+  if (!treeLineage && !budgetFinishNow && !budgetFinishOnly && !secretFinishAtOnce) {
+    registerSeatKeys(config);
+    const issue = reviewReplayProblem(runDir, new Set((config.seats.critics ?? []).map(seatKeyOf)), harnessVersion());
+    if (issue) { console.error(issue); process.exit(2); }
+  }
   try { recoveredStages = recoverSubmissions(runDir, runLease, { fingerprint: cacheFingerprint, taskHash, contextHash }); }
   catch (err) { console.error(err.message); process.exit(2); }
 }
@@ -4022,7 +4098,7 @@ function stageLogged(label) {
 }
 setEnvelopeStore(fileEnvelopeStore(runDir)); // E3b: the per-call reply-identity records live beside the stage files
 setEnvelopeInForce(envelopeFlag);
-setCache(makeStageCache({ dir: runDir, recoveredStages, fingerprint: cacheFingerprint, unverified: unverifiedReplays, wording: { sitting: () => sittingNo } })); // the cache object lives in src/stage-cache.js (one copy for the main run and both side runs)
+setCache(makeStageCache({ dir: runDir, lease: runLease, recoveredStages, fingerprint: cacheFingerprint, unverified: unverifiedReplays, wording: { sitting: () => sittingNo, now: () => wordingNow } })); // the cache object lives in src/stage-cache.js (one copy for the main run and both side runs)
 setRepairPauses(true); // 2 Nov 2026: the main run can be resumed in its own folder, so a near-JSON reply pauses for a repair (the side runs do not set this)
 // Money path #4: charges that are not stages go to disk too, so --spend and a resume count them.
 setChargeHook(c => recordLostCharge(runDir, c.label, c));
@@ -4103,11 +4179,8 @@ if (capsArmed.length) { try { setCapBudgets(capsLimits); } catch (e) { console.e
 // Every earlier payment counts before the next admission, including
 // stages a resumed path will reach later or skip. The open holds below
 // remain in the journal and are never reconciled by replaying a file.
-const earlierSupersededUsd = supersededSpendOf(runDir);
-const earlierUnsettled = unsettledReservations(runDir);
+const { superseded: earlierSupersededUsd, pending: earlierUnsettled } = armEarlierPayments(runDir);
 const earlierUnsettledUsd = earlierUnsettled.reduce((n, r) => n + r.usd, 0);
-restoreEarlierSpend(countedRecordsOf(runDir), earlierUnsettled);
-setReservationSink(openReservations(runDir));
 
 const logPath = join(runDir, 'run.log');
 const log = (...parts) => {
@@ -4513,8 +4586,7 @@ if (treeLineage) {
     // M4 FIX (C&C): the inputs the run actually reads, as resolved above (absolute), so a member whose registration names a bundle is refused unless they are the bundle's own files
     const start = memberStart({ runDir, runId, lineage: treeLineage, purpose: 'run', capAskedUsd: maxUsdEff, chainPath: configPath, inputs: { task: taskFile, criteria: criteriaPath, context: contextArg || null }, piiGate: piiGateEff, piiAllow: piiAllowEff, allowSecretShaped: allowSecretShapedEff, ceiling: chainIsPaid(config) ? readUsdCeiling() : null, work });
     setBudgetOrExit(start.capUsd);
-    restoreEarlierSpend(countedRecordsOf(runDir), unsettledReservations(runDir));
-    setReservationSink(openReservations(runDir, { mirror: start.mirror }));
+    armEarlierPayments(runDir, { mirror: start.mirror });
     log(`  tree member ${treeLineage.node} (tree ${treeLineage.treeId}): held to ${formatUsd(start.capUsd)} (asked ${formatUsd(maxUsdEff)}, lifetime cap ${formatUsd(start.lifetimeCapUsd)}).`);
     installMemberEndHook({ runDir, runId, lineage: treeLineage, claim: start.claim });
   } catch (err) { exitOnMemberRefusal(err); }
@@ -4602,6 +4674,7 @@ try {
       // replayed row gets back the stamp its own usage.json holds; a session seat's answer, replayed here, is stamped from the note its pause wrote (and the stamp is kept in its usage.json when it has one).
       stampRow(s, config, { dir: runDir, write: writeFileAtomic });
       if (s.cached) {
+        if (recoveredStages?.has(s.label) && s.provider !== 'external') recordRepairUse(runDir, runLease, s);
         // Pre-release cache audit #1: a trusted hit gets the hash of the prompt it was just matched
         // against written back, so an entry cached before prompt hashes existed is checked properly
         // from the next resume on.

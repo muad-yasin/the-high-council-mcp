@@ -180,15 +180,20 @@ test('run_status in_flight: listed for a running run with an unsettled reservati
   };
   const reserved = { event: 'reserved', id: 'r1', label: 'build', seat: 'mock/mock-builder', usd: 0.5 };
   mk('2026-10-28T10-00-00-000Z', { alive: true, lines: [reserved] });
-  mk('2026-10-28T10-00-01-000Z', { alive: true, lines: [reserved, { event: 'settled', id: 'r1', outcome: 'answered', usd: 0.1 }] });
+  mk('2026-10-28T10-00-01-000Z', { alive: true, lines: [reserved, { event: 'settled', id: 'r1', outcome: 'recorded', usd: 0.1 }] });
+  // The earlier fixture used a route outcome outside the ordinary journal schema.
+  mk('2026-10-28T10-00-03-000Z', { alive: true, lines: [reserved, { event: 'settled', id: 'r1', outcome: 'answered', usd: 0.1 }] });
   mk('2026-10-28T10-00-02-000Z', { alive: false, lines: [reserved] });
   try {
-    const res = await mcpSession(dir, ['2026-10-28T10-00-00-000Z', '2026-10-28T10-00-01-000Z', '2026-10-28T10-00-02-000Z'].map(run => ({ name: 'run_status', arguments: { run } })));
-    const [live, settled, dead] = [2, 3, 4].map(id => JSON.parse(res.get(id).result.content[0].text));
+    const res = await mcpSession(dir, ['2026-10-28T10-00-00-000Z', '2026-10-28T10-00-01-000Z', '2026-10-28T10-00-02-000Z', '2026-10-28T10-00-03-000Z'].map(run => ({ name: 'run_status', arguments: { run } })));
+    const [live, settled, dead, unknown] = [2, 3, 4, 5].map(id => JSON.parse(res.get(id).result.content[0].text));
     assert.equal(live.status, 'running');
     assert.deepEqual(live.in_flight, [{ label: 'build', seat: 'mock/mock-builder', since: '2026-10-28T10:00:00.000Z' }]);
     assert.equal((live.untrusted_fields || []).includes('in_flight'), true, 'the labels come from a project-writable file: untrusted');
     assert.equal(Object.hasOwn(settled, 'in_flight'), false, 'a settled call is not in flight');
+    assert.equal(unknown.status, 'running');
+    assert.deepEqual(unknown.in_flight, live.in_flight, 'an unsupported outcome cannot release the hold');
+    assert.ok(unknown.untrusted_fields.includes('in_flight'));
     assert.notEqual(dead.status, 'running');
     assert.equal(Object.hasOwn(dead, 'in_flight'), false, 'a run that is not running has nothing in flight');
   } finally { rmSync(dir, { recursive: true, force: true }); }

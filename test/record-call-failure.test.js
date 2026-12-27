@@ -2,12 +2,12 @@
 // AFTER that by recordCall. If that write fails the call WAS paid and sat in NO total (a settled line adds nothing, no usage file exists). Now a failed write puts a FRESH unsettled reservation at the call's worst case on the run folder, so
 // every total counts the call exactly once, says so on stderr and in WARNINGS.md, WRITES THE REPLY that was paid for anyway (C&C Q1, 14 Oct 2026: paid output is never lost) and exits 16 AFTER it (RF-1, RF-4); a seat priced at $0 has no worst case to
 // charge and gets its own sentence (C&C Q2, RF-5, RF-6). A tree MEMBER's folder, where the line goes through the mirror into the tree's record, is test/record-call-failure-member.test.js (RF-7).
-// The failure is made without a mock seam: `superseded` is a FILE, so recordCall's mkdirSync throws EEXIST after the call returned. Offline: the priced mock seat `mock-priced` ($36 worst case at the 36,000-token digest seat cap) and the $0 seat
+// A file at superseded before the call now stops it early. The isolated preload places it at the attempted write after the call returns. Offline: the priced mock seat `mock-priced` ($36 worst case at the 36,000-token digest seat cap) and the $0 seat
 // `mock-contract-draft`; every spawn in a fresh temp directory.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, renameSync, readdirSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +17,7 @@ import { unsettledReservations } from '../src/spend-reservations.js';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const cli = join(root, 'src', 'cli.js');
 const ENV = { PATH: process.env.PATH };
-const sh = (cwd, args) => spawnSync(process.execPath, [cli, ...args], { cwd, encoding: 'utf8', env: ENV, timeout: 90_000 });
+const sh = (cwd, args, block = false) => spawnSync(process.execPath, [...(block ? ['--import', new URL('./helpers/occupied-cost.js', import.meta.url).href] : []), cli, ...args], { cwd, encoding: 'utf8', env: ENV, timeout: 90_000 });
 const near = (a, b, msg) => assert.ok(Math.abs(a - b) < 0.006, `${msg}: ${a} vs ${b}`);
 const figure = out => Number(/up to \$([0-9.]+)\./.exec(out)[1]);
 const WRITTEN = who => new RegExp(`^${who}: the reply above was written\\. This command exits 16 only because the cost of the call could not be recorded\\.$`, 'm');
@@ -47,8 +47,7 @@ const withOriginal = (fn, model) => { const o = original(model); try { return fn
 
 test('RF-1 digest: the usage record cannot be written -> the call is charged at its worst case ONCE, said on stderr and in WARNINGS.md, the paid digest is still written, exit 16', () => withDigest(({ dir, run }) => {
   const price = figure(sh(dir, [...DIGEST, '--dry-run']).stdout);            // the worst case invoke() projects for this call (a dry run writes nothing)
-  writeFileSync(join(run, 'superseded'), 'in the way');                       // recordCall's mkdirSync(superseded) now throws EEXIST
-  const r = sh(dir, [...DIGEST, '--max-usd', 'none']);
+  const r = sh(dir, [...DIGEST, '--max-usd', 'none'], true);
   assert.equal(r.status, 16, r.stdout + r.stderr);
   assert.match(r.stderr, new RegExp(`^digest: the call was made, but its cost could not be recorded \\(EEXIST\\)\\. This run's total now counts it at its worst case, \\$${price.toFixed(2)}, because the real figure is not on disk; the provider's own bill has the real one\\.\\n`));
   assert.match(r.stderr, WRITTEN('digest'));
@@ -65,8 +64,17 @@ test('RF-1 digest: the usage record cannot be written -> the call is charged at 
 
 test('RF-2 digest, the consequence: a second digest is held to a total that includes the unrecorded one, so a cap below it refuses', () => withDigest(({ dir, run }) => {
   const price = figure(sh(dir, [...DIGEST, '--dry-run']).stdout);
-  writeFileSync(join(run, 'superseded'), 'in the way');
-  assert.equal(sh(dir, [...DIGEST, '--max-usd', 'none']).status, 16);
+  assert.equal(sh(dir, [...DIGEST, '--max-usd', 'none'], true).status, 16);
+  // A known obstacle is refused even before the cap is evaluated.
+  const path = join(run, 'superseded');
+  const held = readFileSync(join(run, 'spend-reservations.jsonl'), 'utf8');
+  const blocked = sh(dir, [...DIGEST, '--max-usd', String(Math.ceil(price + 1))]);
+  assert.equal(blocked.status, 2, blocked.stdout + blocked.stderr);
+  assert.match(blocked.stderr, /superseded/);
+  assert.equal(readFileSync(path, 'utf8'), 'in the way');
+  assert.equal(readFileSync(join(run, 'spend-reservations.jsonl'), 'utf8'), held);
+  renameSync(path, path + '.old');
+  // Once filing is possible again, the original cap refusal must still hold.
   const again = sh(dir, [...DIGEST, '--max-usd', String(Math.ceil(price + 1))]);
   assert.equal(again.status, 4, again.stdout + again.stderr);
   assert.match(again.stderr, new RegExp(`this run's total so far is \\$${price.toFixed(2)}`));
@@ -85,8 +93,7 @@ test('RF-4 handoff --from-run: the same, on the run\'s own folder: the earlier s
   const price = figure(sh(o.dir, ['handoff', '--from-run', o.run, '--dry-run']).stdout);
   const earlier = runSpentUsd(o.run);
   const filesBefore = readdirSync(o.run).sort();
-  writeFileSync(join(o.run, 'superseded'), 'in the way');
-  const r = sh(o.dir, ['handoff', '--from-run', o.run]);
+  const r = sh(o.dir, ['handoff', '--from-run', o.run], true);
   assert.equal(r.status, 16, r.stdout + r.stderr);
   assert.match(r.stderr, new RegExp(`^handoff: the call was made, but its cost could not be recorded \\(EEXIST\\)\\. This run's total now counts it at its worst case, \\$${price.toFixed(2)}, because the real figure is not on disk; the provider's own bill has the real one\\.\\n`));
   assert.match(r.stderr, WRITTEN('handoff'));
@@ -99,8 +106,7 @@ test('RF-4 handoff --from-run: the same, on the run\'s own folder: the earlier s
 
 test('RF-5 contract draft with a $0 seat (Q2): the record fails -> its own sentence ("priced at $0.00"), NO unsettled line, the draft that was paid for is written, exit 16', () => withOriginal(o => {
   const before = runSpentUsd(o.run);
-  writeFileSync(join(o.run, 'superseded'), 'in the way');
-  const r = sh(o.dir, ['contract', 'draft', '--from-run', o.run, '--chain', 'zero']);
+  const r = sh(o.dir, ['contract', 'draft', '--from-run', o.run, '--chain', 'zero'], true);
   assert.equal(r.status, 16, r.stdout + r.stderr);
   assert.match(r.stderr, new RegExp(`^contract draft: the call was made, but its cost could not be recorded \\(EEXIST\\)\\. Its seat is priced at \\$0\\.00, so this run's total is unchanged\\.\\n`));
   assert.doesNotMatch(r.stderr, /worst case/);

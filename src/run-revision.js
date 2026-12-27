@@ -3,7 +3,7 @@
 // supplies the independent gate. Ordinary runs never load it.
 import { createRequire } from 'node:module';
 const local = createRequire(import.meta.url);
-export const CANDIDATE_RUN = Object.freeze({ version: '0.8.5-dev.3' });
+export const CANDIDATE_RUN = Object.freeze({ version: '0.8.5-dev.5' });
 export function candidateEnabled() {
   return local('./inactive-boundary.js').enrolled === true;
 }

@@ -28,10 +28,10 @@ import { readRoute } from './route-store.js';
 import { stageUsageFiles } from './stage-view.js';
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { supersededSpendOf, supersededStagesOf, supersededUnknownFilesOf } from './superseded.js';
-import { countedExtrasOf, countedRecordsOf, countedSummaryOf, summariseCounted, reservationRecordsOf } from './counted-spend.js';
+import { supersededStagesOf } from './superseded.js';
+import { observePayments, extrasFrom, countedRecordsOf, summariseCounted, reservationRecordsOf } from './counted-spend.js';
 import { usdFigure } from './usd-figure.js';
-import { unreplayedOf } from './unreplayed.js';
+import { unreplayedFrom } from './unreplayed.js';
 import { deriveRunStatus, stoppedShortFile, waitingStages } from './run-status.js';
 import { readStoppedMarker, waitsForPerson, ROUND_STOPPED_STATE } from './stop-files.js';
 import { ordinaryHistory, runFolderKind } from './run-files.js';
@@ -106,83 +106,140 @@ export function usageSpendOf(dir) {
 function protectedCost(dir) {
   let summary, unknownFigures;
   try {
-    const rows = countedRecordsOf(dir);
-    summary = summariseCounted(rows);
-    unknownFigures = rows.filter(r => r.unknown).length;
-    if (readRoute(dir)?.breach?.reason === 'Conflicting settlement') unknownFigures++;
+    const { records, unknownFiles } = observePayments(dir);
+    summary = summariseCounted(records);
+    unknownFigures = unknownFiles.length;
+    if (!unknownFiles.includes('.thc-route') && readRoute(dir)?.breach?.reason === 'Conflicting settlement') unknownFigures++;
   } catch { unknownFigures = 1; }
   const usd = summary?.usd ?? 0;
   return { usd, countedUsd: usd, estimatedUsd: summary?.estimatedUsd ?? 0,
     complete: false, chain: null, unknownFigures, unknownFiles: unknownFigures ? ['.thc-route'] : [] };
 }
 
-function costOfRun(dir) {
-  if (!ordinaryHistory(dir)) return protectedCost(dir);
-  const r = costOfRunSettled(dir);
-  // 0.8.4 unit 6 (D11): a report that carries `totals.counted` says its folder was read by the one reader (src/counted-spend.js) when it was written. The figure is then the reader's own, now or as the report froze it, whichever is larger (a file
-  // added after the report is in the first, a file deleted since is in the second), so `--spend` and the report agree across sittings. The reader's figure already holds the unsettled and settled-without-file records: no extras on top.
-  if (r.countedUsd !== undefined) return { ...r, usd: r.countedUsd };
-  // 0.8.3 M2e: when STOPPED-budget.json supplied the figure (no stage finished), that figure is the TOTAL at the stop and already holds the earlier superseded records and the earlier unsettled reservations
-  // (budgetState().spent, countEarlierSpend in src/cli.js). Adding them again counted an in-flight call twice: W became 2W. The larger of the stop file's total and what is on disk now is the figure: spend that
-  // arrived AFTER the stop (a later superseded record) is on disk and wins; nothing is added twice.
-  // 0.8.4 unit 6 (D11): "what the folder holds that the files do not" comes from the ONE reader (src/counted-spend.js): the unsettled reservations no usage or charge file carries (one a file carries was counted twice), and the settled
-  // calls whose usage file was never written. The extras are the same for the stop-file figure and the disk figure.
-  const extras = countedExtrasOf(dir, { settledOnly: !r.complete }).usd;   // r.complete: report.json holds the total, so a settled call is in it
-  if (r.stoppedUsd !== undefined) return { ...r, usd: Math.max(r.stoppedUsd, r.usd + extras) };
-  return { ...r, usd: r.usd + extras };
+// Optional files can be absent, including before the first payment.
+// A present record that could not be read cannot establish a zero.
+function amountFile(dir, name, unknownFiles) {
+  let text;
+  try { text = readFileSync(join(dir, name), 'utf8'); }
+  catch (error) {
+    if (error.code !== 'ENOENT') unknownFiles.push(name);
+    return {};
+  }
+  try {
+    const value = JSON.parse(text);
+    if (isRecord(value)) return { value };
+  } catch { /* retained below as a malformed record */ }
+  unknownFiles.push(name);
+  return { broken: true };
 }
 
-function costOfRunSettled(dir) {
-  const report = readJson(join(dir, 'report.json'));
-  const unknownFiles = [];
-  if (report?.totals?.usd !== undefined && report?.totals?.usd !== null) {
+// A budget stop quotes the work counted when that sitting ended.
+// It overlaps the other evidence. If it is larger, keep the higher
+// figure and refuse to release it until the source records are back.
+function unfinishedCost(dir, facts, recorded, active) {
+  const { unknownFiles, records } = facts;
+  const name = 'STOPPED-budget.json';
+  const { value: stopped } = amountFile(dir, name, unknownFiles);
+  const meta = readJson(join(dir, 'run.json'));
+  let usd = recorded, assumed = 0;
+  let supported = facts.hasRecords;
+  if (stopped) {
+    const total = usdFigure(stopped.spentUsd);
+    const own = usdFigure(stopped.capSpentUsd);
+    const held = usdFigure(stopped.capAssumedUsd);
+    const estimate = stopped.assumedAtWorstCase;
+    const named = typeof stopped.capName === 'string' && stopped.capName.length > 0;
+    const capPaid = named ? recordedForCap(records, stopped.capName) : 0;
+    let broken = !Number.isFinite(stopped.spentUsd) || total === null || own === null || held === null;
+    if (estimate !== undefined) {
+      if (!Number.isFinite(estimate?.usd) || estimate.usd < 0) broken = true;
+      else assumed = estimate.usd;
+    }
+    if (named ? !Number.isFinite(stopped.capSpentUsd)
+      : stopped.capName !== undefined || stopped.capSpentUsd !== undefined || stopped.capAssumedUsd !== undefined) broken = true;
+
+    // A standalone spending summary from an old capped side command
+    // has no resumable stage or run record to reconstruct.
+    const standalone = !active && !meta && !facts.hasRecords && Object.keys(stopped).length === 1;
+    usd = Math.max(usd, total ?? 0, own ?? 0);
+    if (!standalone && (aboveSum(usd, recorded, records) || aboveSum(own, capPaid, records))) broken = true;
+    if (broken) unknownFiles.push(name);
+    else supported = true;
+  }
+  return { ...facts, supported, usd, stopped, assumed, stopConflict: unknownFiles.includes(name),
+    chain: meta?.chain ?? null, complete: false, unknownFigures: unknownFiles.length };
+}
+
+// The stage order in a stop and the file order on disk can differ.
+// Allow only the accumulation error for this many nonnegative terms.
+// This test never reduces the amount or compares an invoice to a price.
+function aboveSum(amount, sum, rows) {
+  if (!(amount > sum)) return false;
+  if (sum === 0 || rows.length < 2) return true;
+  return amount - sum > Number.EPSILON * rows.length * amount;
+}
+
+// During a sitting, restore the actual files and reservations, without
+// adding the same amounts a second time from a report or stop notice.
+export function costOfRun(dir, { active = false, journal } = {}) {
+  if (!ordinaryHistory(dir)) return protectedCost(dir);
+  const prior = observePayments(dir, journal);
+  const { records, files, reservations, unknownFiles } = prior;
+  const stages = new Map();
+  let superseded = 0;
+  for (const row of files) {
+    if (row.source === 'stage') stages.set(row.file, row);
+    else superseded += row.usd;
+  }
+  const summary = summariseCounted(records);
+  const facts = { ...prior, superseded, stages: stages.size, estimatedUsd: summary?.estimatedUsd ?? 0 };
+  if (active) return unfinishedCost(dir, facts, summary?.usd ?? 0, true);
+
+  const { value: report, broken: brokenReport } = amountFile(dir, 'report.json', unknownFiles);
+  if (report?.totals?.usd !== undefined && report.totals.usd !== null) {
     const total = usdFigure(report.totals.usd);
     if (total !== null) {
-      // report.json's total already holds the superseded spend it saw (totals.supersededUsd); what superseded/ gained after
-      // the report was written (a handoff --from-run call, FX-1) is added, so nothing is counted twice.
-      const later = Math.max(0, supersededSpendOf(dir) - (Number(report.totals.supersededUsd) || 0));
-      const handoff = usdFigure(readJson(join(dir, 'handoff-from-run.usage.json'))?.usd);
-      if (handoff === null) unknownFiles.push('handoff-from-run.usage.json');
-      unknownFiles.push(...supersededUnknownFilesOf(dir));
-      // 0.8.4 S5-01: paid stage files no stage row of the report accounts for. A report written since this change holds them (totals.unreplayedUsd); one written before does not, and a file that arrived after the report is
-      // not in it either. Only what the report does not hold is added, so nothing is counted twice and `--spend` reads the same before and after report.json exists.
-      // A report with no `stages` array (not a shape this harness writes) gives no basis for saying what it holds, so nothing is added for it.
-      const orphans = Array.isArray(report.stages) ? unreplayedOf(dir, report.stages).reduce((n, o) => n + o.usd, 0) : 0;
-      const laterOrphans = Math.max(0, orphans - (usdFigure(report.totals.unreplayedUsd) ?? 0));
+      // A file or reservation whose writer already saw this report
+      // cannot be included in the old figure. Remaining receipts can
+      // have been moved or only the report may have been restored.
       const frozen = usdFigure(report.totals.counted?.usd);
-      const countedUsd = frozen !== null && frozen > 0 ? Math.max(frozen, countedSummaryOf(dir)?.usd ?? 0) : undefined;
-      return { usd: total + (handoff ?? 0) + later + laterOrphans, ...(countedUsd !== undefined ? { countedUsd } : {}), chain: report.chain ?? null, complete: true, unknownFigures: unknownFiles.length, unknownFiles };
+      const included = usdFigure(report.totals.supersededUsd);
+      const replay = usdFigure(report.totals.unreplayedUsd);
+      if (frozen === null || included === null || replay === null) unknownFiles.push('report.json');
+      const counted = frozen !== null && frozen > 0;
+      const orphans = Array.isArray(report.stages)
+        ? unreplayedFrom(report.stages, stages).reduce((n, o) => n + o.usd, 0) : 0;
+      const later = included === null ? 0 : Math.max(0, superseded - included);
+      const laterOrphans = replay === null ? 0 : Math.max(0, orphans - replay);
+      const handoff = stages.get('handoff-from-run.usage.json')?.usd ?? 0;
+      const extra = extrasFrom(reservations, { settledOnly: false, includeLater: true });
+      const fromReport = counted ? frozen + prior.afterReportUsd
+        : total + Math.max(prior.afterReportUsd, handoff + later + laterOrphans + extra.usd);
+      const usd = Math.max(fromReport, summary?.usd ?? 0);
+      // Without a stage list or a counted total an older report cannot
+      // explain a larger, unlinked stage charge. Preserve the larger
+      // figure and surface the conflict before more work can be paid.
+      if (!counted && !Array.isArray(report.stages) && aboveSum(usd, fromReport, records) &&
+          files.some(r => r.source === 'stage' && !r.reservationId && r.usd > 0) &&
+          !unknownFiles.includes('report.json')) unknownFiles.push('report.json');
+      return { ...facts, usd, chain: report.chain ?? null, reported: true, complete: true, onlyLater: !counted, unknownFigures: unknownFiles.length };
     }
-    // a total that is there and is not a number (a string, a negative): the report cannot be trusted for the figure; the stage files below give a floor and the count says so
     unknownFiles.push('report.json');
   }
-  const files = usageSpendOf(dir);
-  let usd = files.usd;
-  const stages = files.stages;
-  unknownFiles.push(...files.unknownFiles);
-  // A capped --rematch/--replay has no stage cache, so no usage files - its STOPPED-budget.json
-  // carries what the sitting spent. A normal stopped run has usage files, which win.
-  let stoppedUsd;
-  if (!stages) {
-    stoppedUsd = usdFigure(readJson(join(dir, 'STOPPED-budget.json'))?.spentUsd);
-    if (stoppedUsd === null) { unknownFiles.push('STOPPED-budget.json'); stoppedUsd = 0; }
-  }
-  if (!stages) usd = 0;                 // the stop file's figure is applied in costOfRun, which also knows the unsettled reservations
-  // Money path #2: stages a resume found stale and re-ran keep their first payment in superseded/.
-  usd += supersededSpendOf(dir);
-  unknownFiles.push(...supersededUnknownFilesOf(dir));
-  return { usd, ...(stoppedUsd !== undefined ? { stoppedUsd } : {}), chain: readJson(join(dir, 'run.json'))?.chain ?? null, complete: false, stages, unknownFigures: unknownFiles.length, unknownFiles };
+  return { ...unfinishedCost(dir, facts, summary?.usd ?? 0, false), brokenReport, reported: !!report };
 }
 
-/**
- * The settled calls with no usage file that `runSpentUsd` of this folder counts, as a Map reservation id -> usd (0.8.4 unit 6, D11). Empty where costOfRun does not count them: a finished report with no `totals.counted` (written before this reader, or by 0.8.3)
- * holds the total already and leaves the settled-without-file records out. The tree's accounting (src/tree-budget.js) takes exactly these off what it adds for a reservation, so a call counts once: the member, `--spend` and the tree read one figure per record.
- */
+/** The tree credits only settlements that also entered this reading. */
 export function settledNoFileCountedBy(dir) {
-  const r = ordinaryHistory(dir) ? costOfRunSettled(dir) : protectedCost(dir);
+  const r = costOfRun(dir);
+  return settlementCredits(r.reservations ?? reservationRecordsOf(dir), r.onlyLater);
+}
+
+export function settlementCredits(rows, onlyLater) {
   const out = new Map();
-  if (r.complete && r.countedUsd === undefined) return out;
-  for (const x of reservationRecordsOf(dir)) if (x.source === 'settled') out.set(x.reservationId, (out.get(x.reservationId) ?? 0) + x.usd);
+  for (const x of rows) {
+    if (x.source === 'settled' && (!onlyLater || x.afterReport)) out.set(x.reservationId, (out.get(x.reservationId) ?? 0) + x.usd);
+  }
   return out;
 }
 /** What one run folder has cost so far, in USD (report.json's total, else its usage files), handoff-from-run included. */
@@ -265,8 +322,7 @@ function runRow(id, when, dir) {
     return { id, when, usd, chain, state: 'paused', complete, unknownFigures, unknownFiles,
       ...(estimatedUsd ? { estimatedUsd } : {}) };
   }
-  const { usd, chain, complete, unknownFigures, unknownFiles } = costOfRun(dir);
-  const estimatedUsd = countedSummaryOf(dir)?.estimatedUsd ?? 0;   // 0.8.4 unit 6 (D11): the part of this folder's counted figure that is an estimate (absent when none)
+  const { usd, chain, complete, unknownFigures, unknownFiles, estimatedUsd } = costOfRun(dir);
   const providerReported = providerReportedOf(dir);   // 0.8.4 unit 2: what the provider reported beside THC's usd (unverified, counted nowhere); absent when the folder holds no paid OpenRouter record
   return { id, when, chain: chain ?? readJson(join(dir, 'advice.meta.json'))?.chain ?? null, usd, state: stateOf(dir), complete, unknownFigures, unknownFiles, ...(providerReported ? { providerReported } : {}), ...(estimatedUsd > 0 ? { estimatedUsd } : {}) };
 }
@@ -429,14 +485,9 @@ export function costToday(runsDir, { date = new Date(), now = Date.now() } = {})
 // reservations (at their worst case), each by the capName it carries. A record without one counts in no cap (the run total holds it). Derived from the folder, never
 // recorded; an unreadable usage file counts nowhere here, as the run total's reader treats it.
 export function capSpentOf(dir, capName) {
-  if (!ordinaryHistory(dir)) {
-    return countedRecordsOf(dir).reduce((n, r) => n + (r.capName === capName ? r.usd : 0), 0);
-  }
-  let usd = 0;
-  for (const u of stageUsageFiles(dir, { optional: true }).values()) {
-    if (u?.capName === capName && Number.isFinite(u.usd) && u.usd > 0) usd += u.usd;
-  }
-  for (const r of supersededStagesOf(dir)) if (r.capName === capName) usd += r.usd;
-  usd += countedExtrasOf(dir, { capName }).usd;   // 0.8.4 unit 6: the unsettled reservations no file carries and the settled calls with no file, each by the capName its reserved line names
-  return usd;
+  return recordedForCap(countedRecordsOf(dir), capName);
+}
+
+export function recordedForCap(records, capName) {
+  return records.reduce((n, r) => n + (r.capName === capName ? r.usd : 0), 0);
 }

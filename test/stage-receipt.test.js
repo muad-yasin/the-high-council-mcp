@@ -68,6 +68,17 @@ const state = dir => readRoute(dir).steps[0].execution;
 const directions = ({ answerWith }) => answerWith.tool ?? `${answerWith.file}.partial → ${answerWith.file} --resume`;
 const brief = (dir, resume) => generateResumeBrief({ runId: basename(dir), dir, resume, directions, chainConfig: {} });
 
+test('a session pin cannot turn an ordinary stage into a subscription handoff', () => {
+  const dir = fresh();
+  const { pause } = start(dir);
+  const stageContext = pause();
+  const extra = { ...stageContext, sessionPin:'a'.repeat(64) };
+  assert.throws(() => submitStageAnswer(dir,'build',first,{ stageContext:extra }), /Wrong session assignment/);
+  assert.equal(state(dir).answer,null);
+  assert.equal(submitStageAnswer(dir,'build',first,{ stageContext, declaredAnswer:{ model:'writer-1' } }).outcome,'accepted');
+  assert.equal(state(dir).answer.usage.answered_by.model,'writer-1');
+});
+
 for (const order of ['MCP before use', 'MCP after use', 'file first']) test(`accepted response and attribution survive rename, ${order}`, () => {
   const dir = fresh();
   const { pause, resume } = start(dir);

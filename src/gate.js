@@ -53,7 +53,8 @@
 //
 // This module is the only writer of `gate_answered` and of a gate file's `approved`; it reads no
 // environment variable and no command-line flag (test/gate-answer.test.js scans for both).
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync } from 'node:fs';
+import { writeAndSync } from './atomic-publication.js';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { withLedger, readLedger, RELAY_REASON, sha256Hex, routeLineProblem, pauseLineProblem, budgetFinishLineProblem, budgetFinishOf, budgetFinishLatest, budgetPlainFinishOf, budgetPlainFinishOfRun, budgetLatestOfRun, budgetFinishStandsOfRun, pauseRequestsOf, untakenPauseOf, LedgerBusyError, LedgerCorruptError, LedgerWriteError } from './gate-ledger.js';
 import { parseCapInput } from './cap-input.js';
@@ -711,7 +712,7 @@ const gatePath = (runDir, id) => join(runDir, GATES_DIR, `${id}.json`);
 function writeAtomic(path, text) {
   const tmp = `${path}.tmp-${process.pid}`;
   const fd = openSync(tmp, 'w');
-  try { writeSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
+  try { writeAndSync(fd, text); } finally { closeSync(fd); }
   renameSync(tmp, path);
   let dfd;
   try { dfd = openSync(join(path, '..'), 'r'); fsyncSync(dfd); } catch { /* a directory fsync is unsupported on some platforms; the rename is already done */ } finally { if (dfd !== undefined) closeSync(dfd); }

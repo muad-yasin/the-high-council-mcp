@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cli } from './helpers/round-stop-project.js';
 import { session } from './helpers/mcp-stdio-session.js';
+import { reviewReplayProblem } from '../src/resolve-run.js';
 
 const failure = /saved Claude route or zero-retention setting/;
 function project(mock = false) {
@@ -106,4 +107,48 @@ test('side previews retain the recorded zero-retention notice and refuse contrad
     checks.push([args[0], /Zero retention is on/.test(clear.stdout), lost.status, failure.test(lost.stderr)]);
   }
   assert.deepEqual(checks, commands.map(([verb]) => [verb, true, 2, true]));
+});
+
+test('a later sitting cannot authorize a solo call on an unstamped last review retry', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'thc-last-review-'));
+  const check = () => reviewReplayProblem(dir, new Set(['mock-a', 'mock-a-l2', 'lab-reask2']), '0.8.5');
+  const put = (name, obj) => writeFileSync(join(dir, name + '.json'), JSON.stringify(obj));
+  const entry = { version: '0.8.4', code_sha256: 'a'.repeat(64) };
+  const writtenBy = { ...entry, sitting: 1 };
+  put('run', { sittings: [entry, { version: '0.8.5' }] });
+  for (const label of ['panel-1-mock-a-reask1', 'panel-1-lab-reask2', 'panel-1-mock-a-reask3', 'propose-mock-a-reask2']) {
+    put(label + '.usage', {});
+  }
+  assert.equal(check(), null);
+  const retry = 'panel-10-mock-a-l2-reask2';
+  for (const stamp of [undefined, null, { version: '0.8.3', sitting: 1 }, { ...writtenBy, sitting: 2 },
+    { ...writtenBy, sitting: '1' }, { ...writtenBy, code_sha256: 'b'.repeat(64) }]) {
+    put(retry + '.usage', { writtenBy: stamp });
+    assert.match(check(), /solo review/);
+  }
+  put(retry + '.usage', { provider: 'mock', writtenBy });
+  assert.equal(check(), null);
+  const external = 'panel-1-mock-a-reask2';
+  put(external + '.prompt', { provider: 'external', writtenBy: { version: '0.8.5', sitting: 2 } });
+  assert.equal(check(), null);
+  put(external + '.usage', { provider: 'external' });
+  assert.equal(check(), null);
+  put(external + '.usage', { provider: 'mock' });
+  assert.match(check(), /solo review/);
+  put(external + '.usage', { provider: 'external', writtenBy });
+  put(external + '.prompt', { provider: 'external' });
+  assert.match(check(), /solo review/);
+});
+
+test('a resume stops before changing an ambiguous review, even with a limit', () => {
+  const p = project();
+  const before = p.read();
+  writeFileSync(join(p.rd, 'panel-1-mock-a-reask2.usage.json'), JSON.stringify({ provider: 'mock', usd: 0 }));
+  for (const flags of [[], ['--max-usd', '4']]) {
+    const r = p.resume(flags);
+    assert.equal(r.status, 2, r.stderr + r.stdout);
+    assert.match(r.stderr, /solo review/);
+    assert.deepEqual(p.read(), before);
+    assert.equal(readdirSync(p.rd).some(n => n.includes('-solo.')), false);
+  }
 });

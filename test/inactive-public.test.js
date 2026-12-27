@@ -47,7 +47,7 @@ test('a crafted chain cannot enable or silently replace a requested private prog
   const spec = JSON.parse(readFileSync(new URL('../chains/mock.json', import.meta.url)));
   spec.name = 'mock-claim';
   spec.creative = { requested:'full', approved:'full', method:{ id:'reunions', version:'1' } };
-  for (const version of ['0.8.5-dev.1', '0.8.5-dev.2', '0.8.5-dev.3']) {
+  for (const version of ['0.8.5-dev.1', '0.8.5-dev.2', '0.8.5-dev.3', '0.8.5-dev.4', '0.8.5-dev.5']) {
     spec.runRevision = { version };
     writeFileSync(join(cwd, 'chains', 'mock-claim.json'), JSON.stringify(spec));
     assert.notEqual(invoke('--chain','mock-claim','--task',task).status, 0);
@@ -76,8 +76,10 @@ test('the MCP tool rejects an attempted Full request before arguments can be dis
     { name:'dry_run', arguments:{ chain:'mock', json:true } },
     { name:'resume_run', arguments:{ run:runId, run_revision:'0.8.5-dev.2' } },
     { name:'resume_run', arguments:{ run:runId, run_revision:'0.8.5-dev.3' } },
+    { name:'resume_run', arguments:{ run:runId, run_revision:'0.8.5-dev.4' } },
+    { name:'resume_run', arguments:{ run:runId, run_revision:'0.8.5-dev.5' } },
   ]);
-  for (const id of [2,3,4,6,7]) {
+  for (const id of [2,3,4,6,7,8,9]) {
     assert.equal(responses.get(id).error?.code, -32602);
     assert.equal(responses.get(id).error.message, 'Unsupported run revision');
   }

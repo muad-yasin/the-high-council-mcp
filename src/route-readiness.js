@@ -1,5 +1,6 @@
 // Read-only predicates shared by the decision and file readers. They do
 // not need to load a controller or an authorization provider.
+import { completedSession, sessionStep } from './handling.js';
 import { digest } from './route-store.js';
 
 // The answer and the charge can race. Both arrival paths join the same
@@ -20,6 +21,10 @@ export function usableAnswer(record, execution) {
 }
 
 export function received(record, e) {
+  if (e?.handling) {
+    const step = record.steps.find(s => s.execution === e);
+    return sessionStep(record.route, step) && completedSession(step);
+  }
   return !!(e?.answer && !e.conflict && (!record.route.funding || e.attempts.length > 0)
     && typeof e.answer.text === 'string' && e.answer.hash === digest(e.answer.text) && !deliveryIssue(e));
 }
@@ -27,6 +32,8 @@ export function received(record, e) {
 export function breachOf(record) {
   if (record.breach) return record.breach;
   for (const step of record.steps) {
+    const disputed = step.execution.attempts?.find(a => a.dispute);
+    if (disputed) return { attempt: disputed.id, reason: 'Inconsistent pilot charge' };
     const { answer } = step.execution;
     if (answer && (typeof answer.text !== 'string' || answer.hash !== digest(answer.text))) {
       return { attempt: answer.attempt, reason: 'Changed stage evidence' };

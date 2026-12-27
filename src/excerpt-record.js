@@ -16,7 +16,8 @@
 //
 // Two fields beyond plan A's table and STEP3, both flagged for the review: `answered_stage`, on every kind, in the place of the table's `first_stage` (C&C ruling 09 Nov 2026: the writer cannot know the label of the next prompt; the
 // plan's heading for a session read says "for its answer to <stage>"), and `advisor_said` beside `advisor` (T4.2 records the advisor's words beside its `advisor` field).
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from 'node:fs';
+import { writeAndSync } from './atomic-publication.js';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { held } from './held-roles.js';
@@ -173,8 +174,7 @@ export function appendExcerpts(runDir, inputs) {
   mkdirSync(runDir, { recursive: true });
   const fd = openSync(path, 'a');
   try {
-    writeSync(fd, `${had !== '' && !had.endsWith('\n') ? '\n' : ''}${entries.map(e => `${JSON.stringify(e)}\n`).join('')}`);
-    fsyncSync(fd);
+    writeAndSync(fd, `${had !== '' && !had.endsWith('\n') ? '\n' : ''}${entries.map(e => `${JSON.stringify(e)}\n`).join('')}`);
   } finally { closeSync(fd); }
   return entries;
 }

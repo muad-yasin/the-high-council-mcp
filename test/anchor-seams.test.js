@@ -66,5 +66,8 @@ test('AS-5 the ENDING exchange keeps its own prompts: asked as the ending exchan
   assert.ok(ending.every(t => times(t, HS14.layerReplyQuoteSentence()) === 0 && times(t, HS14.layerDebateOwnQuoteSentence()) === 0), 'the ending exchange\'s prompts carry neither sentence');
   const { readFileSync } = await import('node:fs');
   const src = readFileSync(new URL('../src/chain.js', import.meta.url), 'utf8');
-  assert.match(src, /\(config, seat, again, \{ ending: true \}\), severity: severityOn, ending: \{/, 'the ending exchange\'s call asks for the ending form');
+  // CHANGED ACCEPTED TEST (#194). The private wording step wraps the
+  // composed prompt. Ordinary runs pass it through unchanged.
+  assert.match(src, /const judgeWords = session\?\.review\.judge \?\? \(text => text\);/);
+  assert.match(src, /personaSystem: \(kind, seat, again\) => judgeWords\(\(kind === 'debate' \? layerDebateSystemFor : layerReplySystemFor\)\(config, seat, again, \{ ending: true \}\)\), severity: severityOn, ending: \{/, 'the ending exchange asks both roles for the ending form');
 });

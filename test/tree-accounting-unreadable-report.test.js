@@ -159,13 +159,31 @@ test('no caller can skip the floor: returnedUsdOf and closeReturnOf REQUIRE it (
   assert.deepEqual(bad, [], 'a call site that does not pass the accepted floor');
 });
 
-test('SCAN (a mechanical guard, the same class of mistake twice earns one): no module under src/tree-*.js except tree-budget.js reads a member\'s spend with runSpentUsd - everything goes through memberSpentUsd, so the floor cannot be skipped', () => {
+test('SCAN: the tree reads spend only in its member reader and the existing rebuild check', () => {
   const dir = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'src');
-  const offenders = readdirSync(dir).filter(f => /^tree-.*\.js$/.test(f) && f !== 'tree-budget.js').filter(f => /\brunSpentUsd\s*\(|import\s*\{[^}]*\brunSpentUsd\b/.test(readFileSync(join(dir, f), 'utf8').split('\n').map(l => l.replace(/\/\/.*$/, '')).join('\n')));         // comments are not readers
-  assert.ok(/\brunSpentUsd\s*\(/.test('x = runSpentUsd(dir)'), 'the pattern itself matches a call');
-  // inside tree-budget.js itself exactly two calls remain: memberSpentUsd (the one reader) and the figure builder in gateTree (which wants the folder's own figure)
-  const own = readFileSync(join(dir, 'tree-budget.js'), 'utf8').split('\n').map(l => l.replace(/\/\/.*$/, '')).join('\n').match(/\brunSpentUsd\s*\(/g) ?? [];
-  assert.equal(own.length, 2, 'tree-budget.js: memberSpentUsd and the figure builder only');
-  assert.deepEqual(offenders, [], 'these read a member\'s spend directly and would ignore an accepted floor');
+  // The earlier two scalar reads could disagree about a member. Require
+  // one reader with uncertainty and prohibit all direct scalar reads.
+  const names = text => {
+    const code = text.split('\n').map(l => l.replace(/\/\/.*$/, '')).join('\n');
+    const functions = /\b(runSpentUsd|runSpendOf|costOfRun)\b/g;
+    const calls = [...code.matchAll(/\b(runSpentUsd|runSpendOf|costOfRun)\s*\(/g)].map(m => m[1]);
+    const imports = [...code.matchAll(/import\s*\{([^}]*)\}/g)].flatMap(m => m[1].match(functions) ?? []);
+    return { calls, imports };
+  };
+  for (const fn of ['runSpentUsd', 'runSpendOf', 'costOfRun']) {
+    assert.deepEqual(names(`import { ${fn} as f } from './spend.js'; f(dir);`), { calls: [], imports: [fn] });
+    assert.deepEqual(names(`x = ${fn}(dir)`), { calls: [fn], imports: [] });
+  }
+  for (const f of readdirSync(dir).filter(f => /^tree-.*\.js$/.test(f))) {
+    const text = readFileSync(join(dir, f), 'utf8');
+    const allowed = f === 'tree-budget.js' ? ['costOfRun'] : f === 'tree-rebuild.js' ? ['runSpendOf'] : [];
+    assert.deepEqual(names(text), { calls: allowed, imports: allowed }, f);
+    if (f === 'tree-budget.js') {
+      const body = text.match(/function memberReading\([\s\S]*?\n\}/)?.[0];
+      assert.ok(body);
+      assert.deepEqual(names(body).calls, ['costOfRun']);
+      assert.match(body, /Math\.max\([^\n]*floor\)/);
+    }
+  }
   assert.ok(statSync(join(dir, 'tree-budget.js')).isFile());
 });

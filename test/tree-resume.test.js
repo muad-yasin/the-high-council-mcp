@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { RunLockedError, acquireRunLock } from '../src/run-lock.js';
 import { appendTreeEvent, readTreeRecord, stateOf, treeDirOf } from '../src/tree-record.js';
-import { topUp } from '../src/tree-budget.js';
+import { gateTree, topUp } from '../src/tree-budget.js';
 import { registerNextChild } from '../src/tree-loop.js';
 import { apiStarter, requestStop, runTree, stopRequested } from '../src/tree-run.js';
 import { DEFAULT_HANDLERS, treeCommand } from '../src/tree-cli.js';
@@ -91,11 +91,30 @@ test('M5 row 2: ONE resume per command, never a loop on a deterministic failure:
   assert.equal(log[0].maxUsd, reg.grantUsd, 'the resumed run is held to the node\'s grant, passed explicitly (a resume without a cap would inherit run.json\'s first cap)');
 });
 
+test('a spending stop without a figure blocks sibling admission and a top-up', async () => {
+  const { r, reg, dir } = await interrupted();
+  appendTreeEvent(r.t.rootDir, { event: 'node_stopped', node: 'R/M1', generation: 1, runId: reg.runId, reason: 'budget' });
+  writeFileSync(join(dir, 'STOPPED-budget.json'), JSON.stringify({ reason: 'budget' }));
+  const gate = gateTree(r.t.rootDir);
+  assert.equal(gate.ok, false);
+  assert.deepEqual(gate.problems.map(p => [p.runId, p.code, p.keys]), [[reg.runId, 'usage_unreadable', []]]);
+  let attempts = 0;
+  const unexpected = () => { attempts += 1; return nothing(); };
+  const stopped = await resume(r, { startRun: unexpected, resumeRun: unexpected });
+  assert.equal(stopped.code, 1, stopped.out + stopped.err);
+  assert.match(stopped.out, /usage_unreadable/);
+  assert.equal(attempts, 0);
+  assert.deepEqual(Object.keys(phases(r)).sort(), ['R', 'R/M1']);
+  assert.throws(() => topUp(r.t.rootDir, { node: 'R/M1', generation: 1, amountUsd: 2, ...GATE_FIELDS }), /usage_unreadable/);
+  assert.equal(eventsOf(r).some(e => e.event === 'grant_issued' && e.node === 'R/M1'), false);
+});
+
 test('the cap of a resume is the whole grant: the first grant plus every top-up, and a node stopped at its cap is resumed only after its grant was raised (the command says what to do otherwise)', async () => {
   const { r, reg, dir } = await interrupted();
   // the run stopped at its cap: node_stopped, no top-up yet
   appendTreeEvent(r.t.rootDir, { event: 'node_stopped', node: 'R/M1', generation: 1, runId: reg.runId, reason: 'budget' });
-  writeFileSync(join(dir, 'STOPPED-budget.json'), JSON.stringify({ reason: 'budget' }));
+  writeFileSync(join(dir, 'STOPPED-budget.json'), JSON.stringify({ stoppedAt: 'build', spentUsd: 0, capUsd: reg.grantUsd }));
+  assert.equal(gateTree(r.t.rootDir).ok, true);
   const log = [];
   // an independent sibling still runs while R/M1 waits for a larger grant (a stopped node is not active)
   const none = await resume(r, { startRun: draftStarter(r), resumeRun: failingResumer(r, reg, 0, log) });
@@ -173,10 +192,12 @@ test('a node that was topped up EARLIER and stopped again at the new cap is not 
   topUp(r.t.rootDir, { node: 'R/M1', generation: 1, amountUsd: 2, ...GATE_FIELDS });
   appendTreeEvent(r.t.rootDir, { event: 'node_resumed', purpose: 'resume', ...claim('R/M1', reg.runId, 999994, 1, hostnameOf()) });
   appendTreeEvent(r.t.rootDir, { event: 'node_stopped', node: 'R/M1', generation: 1, runId: reg.runId, reason: 'budget' });
-  writeFileSync(join(dir, 'STOPPED-budget.json'), JSON.stringify({ reason: 'budget' }));
+  writeFileSync(join(dir, 'STOPPED-budget.json'), JSON.stringify({ stoppedAt: 'build', spentUsd: 0, capUsd: reg.grantUsd + 2 }));
+  assert.equal(gateTree(r.t.rootDir).ok, true);
   const log = [];
   const none = await resume(r, { startRun: draftStarter(r), resumeRun: failingResumer(r, reg, 0, log) });
   assert.equal(log.length, 0); assert.match(none.out, /stopped at its budget cap and is not resumed by this command/);
+  assert.equal(phases(r)['R/M3'], 'closed', 'only an independent sibling may continue');
 });
 
 test('the resume module reads no environment variable and no process argument and never spawns', () => {

@@ -4,6 +4,7 @@
 // NOT DRIVEN here (named): R9 (a ruled id with a full stall window is not passed up in the pass it was ruled on: needs a multi-pass fixture where layer 1's swept id stands across the window while another layer objects); the NEXT pass's #r2 for a re-raise (a two-pass fixture). A stated pass carrying rulings and an unheard layer-2 seat blocking an overrule are driven in test/s7b-gaps.test.js (G-4, G-3).
 import './helpers/approved-session.js';
 import { CANDIDATE_RUN } from '../src/run-revision.js';
+import { endingAgrees, endsNotAgreed, isAgreed } from '../src/ending.js';
 import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import * as HB from './held-prompts/held-084-b.js';
@@ -15,6 +16,20 @@ afterEach(() => setHeldForTest(null));
 
 const LIVE = Object.freeze({ ...DEMAND, relationRule: HB.relationRule, layerOneRulingsSection: HB.layerOneRulingsSection, layerOneRulingsReplyTail: HB.layerOneRulingsReplyTail, layerOneRulingsLedgerSection: HB.layerOneRulingsLedgerSection });
 const ID = idOf(3);
+
+test('a change of the active review revision cannot clear an earlier hold', () => {
+  for (const version of ['0.8.5-dev.1', '0.8.5-dev.2', '0.8.5-dev.3', '0.8.5-dev.4', CANDIDATE_RUN.version]) {
+    const holds = [{ version, holding: true }];
+    for (const record of [{ severity: { sustains: holds } }, { signed_text: { review: { version, open: holds } } }]) {
+      const result = { ...record, passed: true, ending: { kind: 'agreed' } };
+      assert.equal(endingAgrees(result), false);
+      assert.equal(isAgreed(result), false);
+      assert.equal(endsNotAgreed(result), true);
+    }
+    holds[0].holding = false;
+    assert.equal(isAgreed({ severity: { sustains: holds }, passed: true }), true);
+  }
+});
 const failure = (criterion, severity, quote) => ({ criterion, problem: 'No retry limit is specified.', fix: 'Specify one.', quote, severity, relation: 'new' });
 const raiseOf = failures => JSON.stringify({ meets: false, criteria: [{ criterion: CRITERION, verdict: 'FAILED', evidence: 'Missing.' }], failures, verdict_line: 'no' });
 const sign = rulings => JSON.stringify({ meets: true, criteria: [{ criterion: CRITERION, verdict: 'MET', evidence: 'Section two sets the retry limit to five attempts.' }], failures: [], verdict_line: 'ok', ...(rulings ? { rulings } : {}) });
@@ -78,4 +93,24 @@ test('a first formal sustain at three keeps the original issue without blocking 
   assert.ok(prompts.has('panel-1-lc'));
   assert.equal(prompts.get('panel-1-lc').user.includes('it is now '), false);
   assert.equal(result.passed, true);
+});
+
+test('a separate FAILED row never replaces a real objection with a fresh sign-off', async () => {
+  const label = 'A separate defect outside the list.';
+  const lb = sign([{ id: ID, ruling: 'overrule', reason: 'Section two answers it.' }]);
+  for (const required of [true, false]) for (const rating of [5, 3]) {
+    const { result, served } = await run(lb, {
+      overrides: { 'panel-1-lc': raiseOf([failure(label, rating, 'worker')]), 'final-read-lc': sign(undefined) },
+      extra: { maxOverseerRounds: 1, signoff_table: { required }, dispute: { enabled: true } },
+      runExtra: { roundChoices: [{ stop: 'overseer_cap:1:1', choice: 'finish', kind: 'overseer_cap', overseer_round: 1, add: 0 }] },
+    });
+    assert.equal(result.passed, false);
+    assert.deepEqual(served.filter(k => k.startsWith('panel-1-lc')), ['panel-1-lc']);
+    assert.equal(result.panelVerdicts.find(v => v.lab === 'lc').verdict, rating === 5 ? 'objected' : 'unheard');
+    // An unheard top seat still owes a final read. Even a clean one
+    // must not change the panel's original refusal into agreement.
+    assert.deepEqual(served.filter(k => k.startsWith('final-read-')), rating === 5 ? [] : ['final-read-lc']);
+    const open = result.dispute.open_objections.filter(f => f.lab === 'lc');
+    assert.deepEqual(open.map(f => [f.criterion, f.severity]), [[label, rating]]);
+  }
 });

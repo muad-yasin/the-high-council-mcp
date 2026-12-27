@@ -469,6 +469,7 @@ export async function runMcpServer() {
   if (participant) {
     if (participant.channel !== 'mcp') throw new Error('Unsupported run revision');
     const limited = new McpServer({ name: 'the-high-council', version: harnessVersion() });
+    if (participant.resumeRun) guardToolRegistration(limited);
     offerStageTools(limited, participant, text);
     await limited.connect(new StdioServerTransport());
     return;
@@ -827,6 +828,8 @@ server.tool('start_run', 'Start a harness run in the background. Returns the run
   zero_retention: ZERO_RETENTION_ARG,
   persona_form: PERSONA_FORM_ARG,
 }, async ({ chain: named, task, context, draft, from_run, rounds, max_usd, allow_unfenced, ladder, ladder_exchange, ladder_credit, claude_route, zero_retention, persona_form }, extra) => {
+  // The client's call budget also covers validation and the policy dry run.
+  const dialog = dialogFor(extra);
   // 0.8.3 tiers: no chain = the default chain (Muad 15 Okt 2026, "CLI and MCP"). It is not a silent spend: a paid run's limit is a number a person types, whatever the chain (the same gate as any named chain). The answer names the chain used.
   const defaulted = named === undefined;
   const chain = defaulted ? DEFAULT_CHAIN : named;
@@ -867,7 +870,7 @@ server.tool('start_run', 'Start a harness run in the background. Returns the run
   // warnings come back in this tool's result (and are written to the run's WARNINGS.md and report.json by the run itself). Only when a policy.json exists; never a reason to fail the start.
   const policyWarnings = existsSync(POLICY_PATH(work)) ? dryRunPolicyWarnings(chain, task) : [];
   const sessionLine = sessionRouteLine(chain, claude_route);
-  const started = await spawnRun(id, args, { dialog: dialogFor(extra) });
+  const started = await spawnRun(id, args, { dialog });
   return text({ ...started, ...(sessionLine ? { claude_route_note: sessionLine } : {}), ...(defaulted ? { chain, default_chain: true, default_chain_notice: defaultChainNotice() } : {}), ...(policyWarnings.length ? { policy_warnings: policyWarnings } : {}) });
 });
 

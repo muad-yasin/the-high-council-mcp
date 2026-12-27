@@ -11,6 +11,7 @@ import { stageRequest, pauseStage, receiveStage, issuedTicket } from './stage-re
 import { submitStageAnswer } from './stage-submission.js';
 import { FABRICATED, fabricate, readFabrication, checkFixture, screenFixture } from './flash-rehearsal.js';
 import { PILOT, controlled, checkPilotSeat } from './pilot-terms.js';
+import { sessionStep, SessionPending } from './handling.js';
 import { screenPilot, dispatchPilot, reconcilePost } from './pilot-transport.js';
 import { enterWave, firstDeferral } from './flash-review.js';
 import { grantStatus, reserveAttempt, settleAttempt, pauseGrant } from './route-budget.js';
@@ -219,14 +220,14 @@ export function openCreative(args) {
   const byLabel = new Map(route.decisions.map(d => [d.choices[0].stage, d]));
   const seatFor = c => c.actor === brief.handler ? config.seats.builder : config.seats.critics.find(s => s.lab === c.actor);
   const words = spec.words;
-  const read = () => {
+  const readActiveRoute = () => {
     need(digest(config) === route.engineering, 'Changed configuration');
     const record = readRoute(dir);
     need(digest(record.route) === pinned && !record.paused && !record.cancelled && !record.breach, 'Stopped route');
     return record;
   };
   const build = () => {
-    const record = read();
+    const record = readActiveRoute();
     need(creativeState(record).ready, 'Premature integration');
     const { system, user } = assemble(record, brief, words, 'build');
     return { system, user };
@@ -254,7 +255,7 @@ export function openCreative(args) {
     const choice = d?.choices[0];
     // A repeat on the unchanged draft is not the separately budgeted
     // second panel after a revision. Pause before any dispatch or omission.
-    if (simulated && (!choice || (choice.frame.detail?.rule === 'revised' && !stepOf(read(), 'revise-1')))) {
+    if (simulated && (!choice || (choice.frame.detail?.rule === 'revised' && !stepOf(readActiveRoute(), 'revise-1')))) {
       pauseGrant(dir, context, true, 'unpriced');
       need(false, 'Unapproved stage');
     }
@@ -266,7 +267,7 @@ export function openCreative(args) {
       enterWave(dir,context,route,d,deferral);
     }
     const { id } = d;
-    const before = read();
+    const before = readActiveRoute();
     const previous = stepOf(before, id);
     checkAuthority(route, context, choice, 'mcp');
     if (choice.frame.role !== 'core' && choice.frame.role !== 'opening') checkCoreApproval(before, context);
@@ -274,6 +275,7 @@ export function openCreative(args) {
     if (choice.frame.prepared) requirePacket(packet, prepared);
     const { frame, fingerprint } = prepared;
     const ctx = { ...context, actor: choice.actor, purpose: choice.purpose, fingerprint };
+    const handling = pilot && sessionStep(route, { request: { id, choice } });
     const prior = previous?.execution;
     const hash = promptSha256Of(system, user);
     let response, charge, details;
@@ -284,8 +286,8 @@ export function openCreative(args) {
     const cached = sealed(previous);
     if (cached) {
       response = prior.answer.text;
-      charge = prior.attempts.at(-1).settlement.units;
-      if (simulated) {
+      charge = handling ? 0 : prior.attempts.at(-1).settlement.units;
+      if (simulated && !handling) {
         details = prior.attempts.at(-1).settlement.details;
         need(details?.usage && same(prior.answer.usage.usage, details.usage)
           && prior.answer.usage.usd === charge / UNIT, 'Missing fixture evidence');
@@ -305,6 +307,7 @@ export function openCreative(args) {
       else if (simulated) screenFixture(dir,context,packet,choice);
       const verdict = pauseStage(dir, ctx, { id, choice }, { label, system, user, frame, exchange }, fingerprint, 'mcp');
       need(verdict.accepted, verdict.reason);
+      if (handling) throw new SessionPending(stepOf(readActiveRoute(), id));
       const reservation = reserveAttempt(dir, ctx, id, { index: 1, seat: choice.cost.seat,
         output: choice.cost.output, system, user, fingerprint });
       need(reservation.accepted, reservation.reason);
@@ -323,8 +326,12 @@ export function openCreative(args) {
       response = receipt.text;
       charge = receipt.units;
       if (simulated) details = receipt.details;
-      read();
+      readActiveRoute();
     }
+    // The stage result retains the engine's external-session convention.
+    // Paid accounting reads attempts only. No token telemetry is implied.
+    if (handling) return { text: response, usage: { input: 0, output: 0 }, usd: 0, ms: 0, cached,
+      subscriptionUsage: null, promptHash: promptHashOf(system, user), promptSha256: hash };
     return { text: response, usage: details?.usage ?? { input: 0, output: 0 }, usd: charge / UNIT,
       priced: true, ms: 0, cached, promptHash: promptHashOf(system, user), promptSha256: hash };
   }
@@ -351,11 +358,11 @@ export function openCreative(args) {
         const { frame } = choice;
         if (!frame.prepared || id === 'build') break;
         if (frame.detail?.position && !resolveWindow(dir, context, id)) continue;
-        let before = read();
+        let before = readActiveRoute();
         if (frame.detail?.freeze && !before.crossing) {
           assemble(before, brief, words, id);
           freezeCrossing(dir, context);
-          before = read();
+          before = readActiveRoute();
         }
         if (frame.detail?.cross) need(before.crossing?.achieved && before.crossing.achieved !== 'blocked', 'Unavailable transfer');
         const { system, user } = assemble(before, brief, words, id);
@@ -367,7 +374,7 @@ export function openCreative(args) {
         }
         if (frame.role === 'outline' && !frame.detail?.snapshot) skeleton = result.text;
       }
-      need(criteria && skeleton && creativeState(read()).ready, 'Incomplete proposal replacement');
+      need(criteria && skeleton && creativeState(readActiveRoute()).ready, 'Incomplete proposal replacement');
       return { criteria, skeleton };
     },
     finish(result) {

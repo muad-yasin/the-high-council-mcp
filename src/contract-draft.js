@@ -7,7 +7,8 @@
 //
 // What the reply becomes: it is parsed with the run's own repairing parser, linted ($0, src/contract-lint.js) and, only if the lint passes, written as contract/draft.json for `council contract lock` to show a person.
 // The raw reply is always kept as contract/draft-reply.md. A reply the lint refuses is a failed draft (nothing but that file is written); no identity field ever comes from it.
-import { closeSync, fsyncSync, mkdirSync, openSync, renameSync, writeSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, renameSync } from 'node:fs';
+import { writeAndSync } from './atomic-publication.js';
 import { join } from 'node:path';
 import * as R from './roles.js';
 import { parseJson } from './chain.js';
@@ -30,7 +31,7 @@ function writeView(dir, name, text) {
   mkdirSync(dir, { recursive: true });
   const tmp = join(dir, `${name}.tmp-${process.pid}`);
   const fd = openSync(tmp, 'w');
-  try { writeSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
+  try { writeAndSync(fd, text); } finally { closeSync(fd); }
   renameSync(tmp, join(dir, name));
 }
 

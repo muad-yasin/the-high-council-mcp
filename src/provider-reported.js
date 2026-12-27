@@ -14,6 +14,7 @@
 // `discardedAttempt`: its own figure is added when it has one (cost = both attempts, thcUsd = usd), else only the answer is compared (thcUsd = usd minus the discarded attempt's usd) and the discarded attempt counts as without.
 // The unit of `cost` is NOT given by the provider's documentation ("cost in credits"; "the total amount charged to your account"): it is summed as reported and never read as dollars.
 import { stageUsageFiles } from './stage-view.js';
+import { movingUsage } from './stage-archive.js';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { billedFieldsOf, discardedFieldOf } from './billed-facts.js';
@@ -56,7 +57,7 @@ export function providerReportedOf(runDir) {
     const sup = join(runDir, SUPERSEDED);
     if (existsSync(sup)) {
       for (const f of readdirSync(sup)) {
-        if (!f.endsWith('.usage.json')) continue;
+        if (!f.endsWith('.usage.json') || movingUsage(runDir, f)) continue;
         const u = readRecord(join(sup, f));
         if (/\.charge-\d+\.usage\.json$/.test(f)) add(attemptsOfRecord(u, u?.kind === 'waste' ? 'normal' : 'billed-charge'));
         else add(attemptsOfRecord(u, 'normal'));

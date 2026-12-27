@@ -7,6 +7,7 @@ import { checkFunding } from './route-cost.js';
 import { deliveryIssue, usableAnswer, received, breachOf } from './route-readiness.js';
 export { deliveryIssue, usableAnswer, breachOf };
 import { checkEnrolled, checkHistory } from './pilot-control.js';
+import { completedSession } from './handling.js';
 import { controlled } from './pilot-terms.js';
 
 const named = s => typeof s === 'string' && s.trim() !== '';
@@ -92,7 +93,7 @@ export function coreReference(record) {
     return [k, answer.hash];
   });
   requireRoute(!e.conflict && e.answer.hash === digest(e.answer.text) && !deliveryIssue(e)
-    && e.attempts.at(-1)?.settlement?.exposure === 'delivered', 'Unconfirmed delivery');
+    && (completedSession(step) || e.attempts.at(-1)?.settlement?.exposure === 'delivered'), 'Unconfirmed delivery');
   return digest([digest(record.route), id, earlier, e.answer.hash]);
 }
 
@@ -148,8 +149,10 @@ export function remainingWork(record) {
   for (const { id, after } of route.decisions) {
     if (omitted(record, id)) continue;
     const execution = stepOf(record, id)?.execution;
-    const uncertain = execution?.attempts.filter(a => a.settlement == null) ?? [];
-    unresolved.push(...uncertain.map(a => ({ id, attempt: a.id, held: a.held, exposure: a.exposure })));
+    const uncertain = execution?.attempts.filter(a => a.settlement == null || a.dispute) ?? [];
+    unresolved.push(...uncertain.map(a => ({ id, attempt: a.id, exposure: a.exposure,
+      held: a.dispute ? a.dispute.remaining : a.held,
+      ...(a.dispute?.exactRemaining && { exactHeld: a.dispute.exactRemaining }) })));
     if (received(record, execution)) continue; // An unsettled charge is in unresolved, never request the answer twice.
     pending.push(id);
     const last = execution?.attempts.at(-1);

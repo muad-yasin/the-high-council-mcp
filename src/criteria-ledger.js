@@ -31,19 +31,36 @@ function binding(value) {
   const body = m ? raw.slice(m[0].length) : raw;
   return { raw, body, text: unquote(body), ...(m && { number: Number(m[1] ?? m[2] ?? m[3]) }) };
 }
+// Ordinary lists can contain a title which already starts with its
+// own marker. Copying that entire title is lossless. The private route
+// continues to require titles without a leading display marker.
+export const hasCriterionMarker = value => binding(value).number !== undefined;
+
+function matchesTitle(ref, title) {
+  return !!title && !!ref.text &&
+    (ref.raw === title || ref.body === title || prose(ref.text) === prose(title));
+}
 function binds(ref, criterion, number) {
   const c = clean(criterion);
   if (!c || (ref.number !== undefined && ref.number !== number)) return false;
   if (ref.idOnly) return true;
-  return !!ref.text && (ref.body === c || prose(ref.text) === prose(c));
+  if (!matchesTitle(ref, c)) return false;
+  // A second number must not name another entry, even under wrappers.
+  const nested = ref.text !== ref.raw ? binding(ref.text).number : undefined;
+  return nested === undefined || nested === number;
 }
 export function criterionConflict(row, text, number) {
   return !binds(binding(row), text, number);
 }
 function indexOfBinding(ref, list) {
-  if (ref.idOnly || ref.number !== undefined) {
+  if (ref.number !== undefined) {
     const i = ref.number - 1;
-    return binds(ref, list[i], i + 1) ? i : -1;
+    if (!binds(ref, list[i], i + 1)) return -1;
+    // Consider both readings of a labelled row. If either the complete
+    // title or the text after the marker also names a different item,
+    // the reviewer must choose a bare ID. Never assign by row position.
+    if (!ref.idOnly && list.some((item, k) => k !== i && matchesTitle(ref, clean(item)))) return -1;
+    return i;
   }
   let index = -1;
   for (let i = 0; i < list.length; i++) {

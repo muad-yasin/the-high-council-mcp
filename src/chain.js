@@ -993,7 +993,7 @@ const isPlaceholderFailure = f => {
   if (!f) return true;
   if (typeof f === 'string') return saysNothing(f);
   if (typeof f !== 'object') return true;
-  if (f.criterion) return NONE_WORDS.test(String(f.criterion).trim()) && saysNothing(f.problem) && saysNothing(f.fix);
+  if (f.criterion) return typeof f.criterion === 'string' && NONE_WORDS.test(f.criterion.trim()) && saysNothing(f.problem) && saysNothing(f.fix);
   return !String(f.problem || '').trim();
 };
 const tableRows = o => (Array.isArray(o?.criteria) ? o.criteria.filter(r => r && typeof r === 'object' && !Array.isArray(r)) : []);
@@ -1193,6 +1193,13 @@ const NO_VERDICT_FAILURE_CRITERION = '(objection named no criterion)';
 // 0.8.4 D14 (WORDING U2-w1): the FAILED rows of a verdict's criteria table, [{ criterion, evidence }], for the located marks (the first row of a criterion pairs with its failure, src/quote-check.js markFailures)
 const evidenceRowsOf = critique => Array.isArray(critique?.criteria) ? critique.criteria : [];
 
+// A table omission is not a second statement by the judge. Keep it
+// through the local verdict copies and recompute it on replay. A JSON
+// reply cannot supply or clear this marker.
+const unratedRow = Symbol('unrated FAILED row');
+const missingRating = (gap, rating) =>
+  `objection ${gap.n} (${gap.criterion}) carries no readable severity: ${readSeverity(rating).why}`;
+
 export function normaliseCritique(critique, log = () => {}, { stage = null, severity = false, criteria = null, requiredTable = false } = {}) {
   const unreadable = (why, extra = {}) => {
     log(`    (no usable verdict: ${why} - counted as an abstention, not a sign-off)`);
@@ -1208,39 +1215,46 @@ export function normaliseCritique(critique, log = () => {}, { stage = null, seve
   // criterion key is still an objection, just an unlabelled one.
   // a bare string entry that says something is an objection with no criterion named: it becomes { problem: <the text> } (C-007)
   const failures = rawFailures.filter(f => !isPlaceholderFailure(f)).map(f => (typeof f === 'string' ? { problem: f } : f))
-    .map(f => ({ ...f, criterion: capField(f.criterion ? String(f.criterion) : NO_VERDICT_FAILURE_CRITERION, { stage, field: 'criterion' }), problem: capField(f.problem, { stage, field: 'problem' }), fix: capField(f.fix, { stage, field: 'fix' }) }));
+    .map(f => ({ ...f, criterion: capField(typeof f.criterion === 'string' && f.criterion ? f.criterion : NO_VERDICT_FAILURE_CRITERION, { stage, field: 'criterion' }), problem: capField(f.problem, { stage, field: 'problem' }), fix: capField(f.fix, { stage, field: 'fix' }) }));
   // B3 prep (unit 2): without the severity switch a tag a judge volunteers is DROPPED here, so no switch-off record ever carries one (and the published schema's type for the field cannot be violated); with it, the check below reads it.
   if (!severity) for (const f of failures) delete f.severity;
   const dropped = rawFailures.length - failures.length;
   if (dropped) log(`    (ignored ${dropped} placeholder failure entr${dropped === 1 ? 'y' : 'ies'} that named no criterion)`);
   const synthesised = new Set();   // failures the harness wrote itself from a FAILED table row
-  // 3 Nov 2026 (row matching by position, src/criteria-ledger.js): with the run's criteria at hand, a FAILED row and a failure are the same criterion when both resolve to the same one (the row through the gate's
-  // assignment, text or position; the failure through criterionIndexOf). A judge that retyped its row's words but named the criterion exactly in its failure is not given a second failure of THC's own, which carries no
-  // severity and, with the severity switch on, made the whole verdict unreadable. No word of a failure changes.
-  // Historical grouping only avoids duplicating a stated defect when
-  // this table has no authority over sign-off.
-  const group = requiredTable ? rowCriterionIndex : descriptiveRowIndex;
+  // Historical grouping can avoid a duplicate on a descriptive table.
+  // Never let it lend a low rating to a different requirement.
+  const strict = requiredTable || severity;
+  const group = strict ? rowCriterionIndex : descriptiveRowIndex;
+  const stated = failures.length;
+  let gap = null;
   const placed = Array.isArray(criteria) && criteria.length ? group({ criteria: rows }, criteria) : null;
   for (const row of rows) {
     if (!FAILED_VERDICT.test(verdictOf(row))) continue;
-    if (failures.some(f => requiredTable ? f.criterion === row.criterion : criterionKeyOf(f.criterion) === criterionKeyOf(row.criterion))) continue;
+    if (failures.some(f => strict ? f.criterion === row.criterion : criterionKeyOf(f.criterion) === criterionKeyOf(row.criterion))) continue;
     if (placed?.has(row) && failures.some(f => criterionIndexOf(String(f.criterion ?? ''), criteria) === placed.get(row))) continue;
-    // An unbound table has no authority to name a second, unrated
-    // objection and thereby erase a real one. It still blocks any later
-    // promotion to agreement, including after a withdrawal.
-    if (requiredTable && severity && placed && !placed.has(row)
-        && failures.some(f => !synthesised.has(f))) continue;
-    synthesised.add(failures[failures.push({ criterion: capField(String(row.criterion ?? '(unnamed criterion)'), { stage, field: 'criterion' }), problem: capField(row.evidence, { stage, field: 'evidence' }) || `marked ${verdictOf(row)} in the criteria table`, fix: '' }) - 1]);
+    // Do not turn a readable objection into an unreadable reply by
+    // appending an unrated copy or a different table-only failure. The
+    // latter cannot be swept or cleared with the stated objections.
+    if (severity && stated) {
+      gap ??= { kind: 'table_row', n: stated + 1, criterion: (typeof row.criterion === 'string' ? row.criterion : '(unnamed criterion)').slice(0, 80) };
+      continue;
+    }
+    synthesised.add(failures[failures.push({ criterion: capField(typeof row.criterion === 'string' ? row.criterion : '(unnamed criterion)', { stage, field: 'criterion' }), problem: capField(row.evidence, { stage, field: 'evidence' }) || `marked ${verdictOf(row)} in the criteria table`, fix: '' }) - 1]);
     log(`    (added a failure the critic marked ${verdictOf(row)} in its table but left out of its failures list)`);
   }
   const verdict_line = capField(critique.verdict_line, { stage, field: 'verdict_line' });
-  // B3 prep (JUDGE lane, unit 2): with the chain's severity switch on, every objection must carry a readable severity (src/severity.js readSeverity). A missing or unreadable one makes the WHOLE verdict unreadable: the seat is asked again,
-  // then unheard. Never a default number, never read as "below 4". The failures the harness writes itself (a FAILED table row the judge left out of its list) carry none, so they are unreadable too.
+  // Every actual objection still needs a rating. A table-only reply
+  // still has no rating and follows the original missing-tag path.
   if (severity) {
     const at = failures.findIndex(f => !readSeverity(f.severity).ok);
-    if (at !== -1) return unreadable(`objection ${at + 1} (${String(failures[at].criterion).slice(0, 80)}) carries no readable severity: ${readSeverity(failures[at].severity).why}`, { severityGap: { kind: synthesised.has(failures[at]) ? 'table_row' : 'untagged', n: at + 1, criterion: String(failures[at].criterion).slice(0, 80) } });
+    if (at !== -1) {
+      const f = failures[at];
+      const severityGap = { kind: synthesised.has(f) ? 'table_row' : 'untagged', n: at + 1, criterion: String(f.criterion).slice(0, 80) };
+      return unreadable(missingRating(severityGap, f.severity), { severityGap });
+    }
   }
-  if (failures.length) return { ...critique, failures, verdict_line, meets: severity ? severityMeets(failures) : false };   // unit 3: with the switch, objections all rated below the settle line do not hold the sign-off (they stay on the verdict, swept)
+  if (failures.length) return { ...critique, failures, verdict_line,
+    ...(gap && { [unratedRow]: gap }), meets: !gap && severity && severityMeets(failures) };
 
   const allMet = rows.length > 0 && rows.every(r => MET_VERDICT.test(verdictOf(r)));
   // The Llama shape: the flag says no and the table says yes with nothing real named. Neither wins silently (an explicit false is never approval by precedence): an abstention the panel re-asks.
@@ -1799,6 +1813,13 @@ export async function runFinalRead(config, { seats, lastReadShas, request, crite
         const critique2 = fromSorting.length ? { ...critique, meets: false, failures: [...ownFailures, ...fromSorting] } : { ...critique, failures: ownFailures };
         const concern = w31 && parsed && typeof parsed.concern === 'string' && parsed.concern.trim() ? parsed.concern.trim().slice(0, REASON_CAP) : null;   // 0.8.4 S16 (I, D25): read from the reply itself (the field is asked for by W31 only); part 1 only
         entries[i] = readEntry({ ...id, label: callLabel, reasked, critique: critique2, sorting: read ? read.rows : null, sortingIgnored: read ? read.ignored : 0, sortingNew: lateFresh, concern });
+        // A closing read has no exchange. Retain the actual ratings but
+        // never clear an independent, unrated row as a below-line sweep.
+        if (critique[unratedRow] && severityMeets(critique2.failures)) {
+          entries[i] = { ...unreadEntry({ ...id, label: callLabel, reasked, why: missingRating(critique[unratedRow]) }),
+            failures: entries[i].failures };
+          return;
+        }
         readOk = true;
         break;
       }
@@ -2020,18 +2041,27 @@ export function restoreEarlierSpend(records, pending) {
     for (const b of [budget, bucketOf(capName)]) if (b) held.set(b, (held.get(b) ?? 0) + usd);
   }
   for (const row of records) {
+    // When the stage still names its reservation but the amount is
+    // missing, the ledger can already cover part of the worst case.
+    const bucket = bucketOf(row.capName);
+    if (row.source === 'stage' && (row.usd > 0 || (row.unknown && row.reservationId))) stages.set(row.label, {
+      usd: row.usd, reservationId: row.reservationId, capName: Object.hasOwn(row, 'receiptCap') ? recordedCapOf({ capName: row.receiptCap }) : recordedCapOf(row),
+      bucket, journalCap: recordedCapOf(row),
+    });
     if (!(Number.isFinite(row.usd) && row.usd > 0)) continue;
     countEarlierSpend(row.usd, row.capName);
-    const bucket = bucketOf(row.capName);
-    if (row.source === 'stage' && !row.unknown) stages.set(row.label, {
-      usd: row.usd, reservationId: row.reservationId, capName: recordedCapOf(row), bucket,
-    });
     const held = due.get(row.reservationId);
     if (held && row.kind !== 'waste') {
       for (const b of [budget, bucket]) if (held.has(b)) held.set(b, held.get(b) - row.usd);
     }
   }
   for (const held of due.values()) for (const [b, usd] of held) if (usd > 0) b.spent += usd;
+  for (const row of records) {
+    if (row.source !== 'settled' && row.source !== 'unsettled') continue;
+    const stage = stages.get(row.label);
+    if (stage?.usd === 0 && stage.reservationId && row.reservationId === stage.reservationId &&
+        recordedCapOf(row) === stage.journalCap && row.usd > 0) stage.covered = row.usd;
+  }
 }
 
 // A later payment with the same label is a different call. For a legacy
@@ -2044,7 +2074,7 @@ export function countSavedStage(label, record, usd, capName) {
     return;
   }
   const b = bucketOf(capName);
-  if (b && b !== prior.bucket) { b.spent += usd; prior.bucket = b; }
+  if (b && prior.capName === prior.journalCap && b !== prior.bucket) { b.spent += usd; prior.bucket = b; }
 }
 
 // v5 item 3, touch point 1: an optional module-level progress callback, same setter style as
@@ -2299,7 +2329,15 @@ async function invokeCall(seat, { system, user, log, label, cacheHead, cacheTtl,
   };
   const chargeReplay = (f, cap, record) => {
     if (!f.assumed && !funded) return countSavedStage(label, record, f.charged, cap);
-    for (const b of [budget, bucketOf(cap)]) { if (!b) continue; b.spent += f.charged; if (f.assumed) { b.assumed.stages += 1; b.assumed.usd += f.charged; } }
+    const prior = f.assumed && !funded ? earlierStages.get(budget)?.get(label) : null;
+    const covered = prior?.covered && prior.reservationId === record?.reservationId &&
+      prior.capName === recordedCapOf(record) ? prior.covered : 0;
+    for (const b of [budget, bucketOf(cap)]) {
+      if (!b) continue;
+      const charge = Math.max(0, f.charged - (b === budget || b === prior?.bucket ? covered : 0));
+      b.spent += charge;
+      if (f.assumed && charge > 0) { b.assumed.stages += 1; b.assumed.usd += charge; }
+    }
   };
   const funded = funding && bindFundedTurn(funding, { seat, system, user, label });
   if (funded && reservationSink) throw new Error('Conflicting reservation sinks');
@@ -5151,8 +5189,13 @@ async function runChainStages({ runRevision, request: requestIn, config, draft: 
       }
     }
     if (answered) {
-      if (wordingLedger) { const st = stampOfHit(answered, answered.text); wordingLedger.note({ label, writtenBy: st.writtenBy, textOk: st.textOk, live: false }); cache.stampUse?.(label, answered.text); }
       const j = judgeHandlerSort(answered.text, id);
+      if (wordingLedger) {
+        const st = stampOfHit(answered, answered.text);
+        wordingLedger.note({ label, writtenBy: st.writtenBy, textOk: st.textOk, live: false });
+        // A refusal is still pending until its archive is complete.
+        if (j.ok) cache.stampUse?.(label, answered.text);
+      }
       if (j.ok) { log(`  sort wait ${n}: the handler answered ${j.sort}.`); showExcerptsAfter(label); return { id, sort: j.sort, reasons: j.reasons }; }   // A-DRAFT (WORDING S18-w21); read outside invoke() too: record() never sees this stage, so the excerpts its answer carried are shown from the next call on
       const why = j.why === 'unreadable' ? 'it is neither must_do nor may_leave' : j.why === 'no_reasons' ? 'a sorting needs its reasons' : `it does not name ${j.missing.join(', ')}`;
       cache.invalidate?.(label, `the handler's answer was refused: ${why}`, 'build_check_refused', { n, label, pass: finalPanelRound ?? 1, why: j.why, missing: j.missing ?? [], required: [id] });
@@ -5199,8 +5242,13 @@ async function runChainStages({ runRevision, request: requestIn, config, draft: 
       }
     }
     if (answered) {
-      if (wordingLedger) { const st = stampOfHit(answered, answered.text); wordingLedger.note({ label, writtenBy: st.writtenBy, textOk: st.textOk, live: false }); cache.stampUse?.(label, answered.text); }
       const j = judgeRetagPick(answered.text, id, offered);
+      if (wordingLedger) {
+        const st = stampOfHit(answered, answered.text);
+        wordingLedger.note({ label, writtenBy: st.writtenBy, textOk: st.textOk, live: false });
+        // A refusal is still pending until its archive is complete.
+        if (j.ok) cache.stampUse?.(label, answered.text);
+      }
       if (j.ok) { log(`  retag pick ${n}: the handler picked ${j.to} for ${id}.`); showExcerptsAfter(label); return { id, to: j.to, reasons: j.reasons }; }   // A-DRAFT
       const why = j.why === 'unreadable' ? 'it does not start with a rating' : j.why === 'not_offered' ? `${offered.join(' and ')} are the ratings to pick from` : j.why === 'no_reasons' ? 'a pick needs its reasons' : `it does not name ${j.missing.join(', ')}`;
       cache.invalidate?.(label, `the handler's answer was refused: ${why}`, 'retag_pick_refused');
@@ -5261,8 +5309,13 @@ async function runChainStages({ runRevision, request: requestIn, config, draft: 
     }
     if (answered) {
       // 0.8.4 T14: as for `answers`: the record read is the pause's `<label>.prompt.json`; a refused answer (below) is noted live once it is set aside.
-      if (wordingLedger && !session) { const st = stampOfHit(answered, answered.text); wordingLedger.note({ label, writtenBy: st.writtenBy, textOk: st.textOk, live: false }); cache.stampUse?.(label, answered.text); }
       const j = judgeBuildCheck(answered.text, ids, aliases);
+      if (wordingLedger && !session) {
+        const st = stampOfHit(answered, answered.text);
+        wordingLedger.note({ label, writtenBy: st.writtenBy, textOk: st.textOk, live: false });
+        // A refusal is still pending until its archive is complete.
+        if (j.ok) cache.stampUse?.(label, answered.text);
+      }
       if (j.ok) {
         const row = { n, label, pass: round, kind, signed_sha: draftIdOf(draft), required: ids, answer: j.answer, reasons: j.reasons };
         buildChecks.push(row);
@@ -5491,7 +5544,17 @@ async function runChainStages({ runRevision, request: requestIn, config, draft: 
         return { ...v, critique: null, abstained: true, reasonCode: 'INCOMPLETE_TABLE', tableGap: gap,
           ...(open.length ? { openOwn: open } : {}), ...(unresolved && !session ? { unbound: true } : {}) };
       };
+      // The named objections are settled, but the reply still lacks
+      // a rating for a separate row. It cannot confer agreement. Keep
+      // the judge's actual issues without replacing them on a re-ask.
+      const refusedRating = v => {
+        const openOwn = [...(v.openOwn || []), ...v.critique.failures.map(f =>
+          ({ ...f, id: objectionId(seatKeyOf(v.seat), f) }))];
+        return { ...v, critique: null, abstained: true, reasonCode: 'REPLY_UNPARSEABLE',
+          severityGap: v.critique[unratedRow], unbound: true, openOwn };
+      };
       const afterObjections = (v, stage) => {
+        if (v.critique?.meets === true && v.critique[unratedRow]) return refusedRating(v);
         const gap = tableRequired && v.critique?.meets === true && !v.decidedOnly
           ? signoffTableGap(v.critique, criteria) : null;
         if (!gap) return v;
@@ -5737,7 +5800,7 @@ async function runChainStages({ runRevision, request: requestIn, config, draft: 
           // Unit 3: the tag in force is the FIRST valid tag already committed for the objection id, else the one claimed (src/severity.js createSeverityRun); nothing is committed until the verdict counts (below, where the pass records its votes), so a thrown-away attempt pins nothing.
           const labKey = seatKeyOf(criticSeat);
           critique = { ...critique, failures: critique.failures.map(f => { const inForce = sevRun.peek(labKey, objectionId(labKey, f), f.severity); const out = inForce === undefined ? { ...f } : { ...f, severity: inForce }; Object.defineProperty(out, '_claimed', { value: f.severity, enumerable: false }); return out; }) };   // the claim travels with the objection (not enumerable: no record or copy carries it) until the verdict counts
-          critique.meets = settledFor(labKey, critique.failures);
+          critique.meets = !critique[unratedRow] && settledFor(labKey, critique.failures);
         }
         if (critique.meets && draftIncomplete(cs.usage)) {
           // M4's panel side: the provider ended the reply with error/content_filter/refusal. Whatever
@@ -5775,7 +5838,7 @@ async function runChainStages({ runRevision, request: requestIn, config, draft: 
           }
           if (applied.carried.length) {
             say(`  ${shownSeat(criticSeat)}/${criticSeat.model}: ${applied.carried.length} earlier objection(s) stay open (a withdrawal needs a quote from the draft; a sustained answer, or one that says neither sustained nor withdrawn, leaves it open): ${applied.carried.map(c => c.id).join(', ')}`);
-            critique = { ...critique, failures: [...critique.failures, ...applied.carried], meets: sevRun ? settledFor(seatKeyOf(criticSeat), [...critique.failures, ...applied.carried]) : false };
+            critique = { ...critique, failures: [...critique.failures, ...applied.carried], meets: sevRun && !critique[unratedRow] ? settledFor(seatKeyOf(criticSeat), [...critique.failures, ...applied.carried]) : false };
           }
           // Astra's 0.8.2 review (7 Oct 2026, F1): a CLEAN sign-off that leaves some of the judge's own objections without any answer is not counted yet. The first ask of the round
           // turns into a re-ask (below, with the table check's one re-ask: a cost cap); on the re-ask, or when the round is not re-asked, what is still unanswered is carried as a
@@ -5800,6 +5863,11 @@ async function runChainStages({ runRevision, request: requestIn, config, draft: 
         {
           const outside = outsideCriteriaRows(critique, criteria);
           if (outside.length) outsideCriteriaRowList.push({ round, lab: seatKeyOf(criticSeat), rows: outside });
+        }
+        if (critique[unratedRow] && settledFor(seatKeyOf(criticSeat), critique.failures)) {
+          say(`    (no usable verdict: ${missingRating(critique[unratedRow])} - counted as an abstention, not a sign-off)`);
+          progressHook({ kind: 'verdict', label: noteKey, lab: labOf(criticSeat), ...seatField(criticSeat), dropped: true });
+          return refusedRating({ seat: criticSeat, critique, stage: parsedLabel });
         }
         if (tableRequired && critique.meets === true) {
           const gap = signoffTableGap(critique, criteria);
@@ -6207,7 +6275,8 @@ async function runChainStages({ runRevision, request: requestIn, config, draft: 
           const meets = failures.length ? (sevRun ? settledFor(key, failures) : false) : (had > 0 ? true : v.critique.meets);
           const next = afterObjections({ ...v, critique: { ...v.critique, failures, meets } }, 'exchange');
           if (next.abstained) {
-            log(`  ${shownSeat(v.seat)}/${v.seat.model}: every objection was withdrawn, but its table is incomplete (${describeTableGap(next.tableGap)}) - counted as an abstention, not a sign-off.`);
+            if (next.severityGap) log(`    (no usable verdict: ${missingRating(next.severityGap)} - counted as an abstention, not a sign-off)`);
+            else log(`  ${shownSeat(v.seat)}/${v.seat.model}: every objection was withdrawn, but its table is incomplete (${describeTableGap(next.tableGap)}) - counted as an abstention, not a sign-off.`);
             verdicts[i] = next;
             continue;
           }
@@ -6559,7 +6628,7 @@ async function runChainStages({ runRevision, request: requestIn, config, draft: 
               x.how.row.raised_again = [...(x.how.row.raised_again || []), { pass: round, lab: labFromKey(key), ...(key !== labFromKey(key) ? { seat: key } : {}), id: x.id }];
               log(`  ${shownSeat(v.seat)}/${v.seat.model}: raised ${x.id} again, which a ruling in round ${x.how.row.pass} ${x.how.result === 'overruled' ? 'closed (overruled)' : 'gave to another judge (sustained)'} - not counted.`);   // A-DRAFT
             }
-            verdicts[i] = { ...v, critique: { ...v.critique, failures: kept, meets: kept.length ? v.critique.meets : true }, closedRaised: closed.map(x => ({ ...x.f, id: x.id, closed_by_ruling: x.how.result })), ...(kept.length ? {} : { decidedOnly: true }) };
+            verdicts[i] = afterObjections({ ...v, critique: { ...v.critique, failures: kept, meets: kept.length ? v.critique.meets : true }, closedRaised: closed.map(x => ({ ...x.f, id: x.id, closed_by_ruling: x.how.result })), ...(kept.length ? {} : { decidedOnly: true }) }, 'ruling');
           }
           if (layerDebateOn && (row.layer === layerNumbers[0] || (shortExchangeOn() ? !earlyAsk : ladderLive && ladder.exchange > 0))) await layerExchange(from, row);   // B2: the lowest layer's exchange, before its state is decided; layers 2 and 3 get one only on the ladder, with its own round count. S6 (Q5, Q9): with the pair W5 + W14 recorded every layer gets the shortened exchange, except in an early-ask pass (the top layer is asked alone there: its exchange would leave side effects the early yes can never wipe)
           const mine = verdicts.slice(from);

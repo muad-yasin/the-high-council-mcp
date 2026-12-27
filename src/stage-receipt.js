@@ -5,7 +5,9 @@ import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { digest, hasRoute, readRegular, readRoute, requireRoute } from './route-store.js';
 import { byStage, checkAuthority, checkPin, decideStep, breachOf, usableAnswer, reconcileDelivery } from './route-decision.js';
-import { fundedRequest, grantStatus, updateReceipt, verifyInvoice } from './route-budget.js';
+import { sessionStep, sessionPin } from './handling.js';
+import { sessionStamp } from './pilot-control.js';
+import { fundedRequest, handleSession, grantStatus, updateReceipt, verifyInvoice } from './route-budget.js';
 import { promptSha256Of } from './cache-integrity.js';
 import { secretShapesIn } from './outbound-scan.js';
 import { acceptanceFor, REPAIR_KINDS } from './near-json.js';
@@ -94,6 +96,9 @@ function authorized(record, context, stage, receiving = false) {
   requireRoute(promptSha256Of(prompt.system, prompt.user) === step.decision.packet.hash
     && (!answer || (typeof answer.text === 'string' && answer.hash === digest(answer.text))),
     'Changed stage evidence');
+  if (sessionStep(record.route, step)) {
+    requireRoute(context.sessionPin === sessionPin(step), 'Wrong session assignment');
+  } else requireRoute(context.sessionPin === undefined, 'Wrong session assignment');
   if (context.assigned) {
     const { offer, authority } = context.assigned();
     requireRoute(!record.route.creative && !record.route.solo && !record.paused
@@ -109,7 +114,7 @@ function authorized(record, context, stage, receiving = false) {
       && step.execution.attempts.at(-1)?.settlement?.exposure !== 'unknown',
       'Unconfirmed delivery');
   }
-  if (record.route.funding && !step.execution.answer) {
+  if (record.route.funding && !step.execution.answer && !sessionStep(record.route, step)) {
     const attempt = step.execution.attempts.at(-1);
     const issued = step.execution.issued;
     const returning = receiving && issued && issued.id === attempt?.id
@@ -148,6 +153,7 @@ function pausedRequest(record, context, stage) {
   const answerWith = channel === 'mcp' ? { tool: repair ? 'repair_reply' : 'submit_stage' }
     : { file: fileOf(stage, epoch, ticket) };
   return { step, request: { stage, ticket, channel, answerWith, ...prompt,
+    ...(sessionStep(record.route, step) && { packetOnly: true }),
     ...(repair ? { repair: { marker: repair.marker, original: repair.original } } : {}) } };
 }
 
@@ -194,10 +200,12 @@ function consider(record, step, incoming, forced = null) {
     }
     return reason ? 'invalid' : 'quarantined';
   }
-  const usage = execution.repair?.usage ?? incoming.usage ?? {
+  // An invoking session is not an API call. Word counts cannot supply
+  // a subscription usage record.
+  const usage = sessionStep(record.route, step) ? null : execution.repair?.usage ?? incoming.usage ?? {
     provider: 'external', model: 'session', usage: { input: 0, output: words(text) }, usd: 0, ms: 0,
   };
-  execution.answer = { hash, text, via, usage, declined, actor: choice.actor, purpose: choice.purpose,
+  execution.answer = { hash, text, via, ...(usage !== null && { usage }), declined, actor: choice.actor, purpose: choice.purpose,
     ...(execution.attempts.length ? { attempt: execution.attempts.at(-1).id } : {}),
     ...(incoming.claimedBy ? { claimedBy: incoming.claimedBy } : {}) };
   reconcileDelivery(record, execution);
@@ -231,12 +239,32 @@ export function receiveStage(dir, context, stage, { submission, switchTo } = {})
     const step = authorized(record, context, stage, !switchTo);
     const e = step.execution;
     if (submission || switchTo) requireRoute(context.ticket === ticketOf(step, record.route), 'Stale stage ticket');
+    if (sessionStep(record.route, step)) {
+      const text = Object.getOwnPropertyDescriptor(submission ?? {}, 'text')?.value;
+      requireRoute(switchTo === undefined && typeof text === 'string'
+        && Object.getPrototypeOf(submission) === Object.prototype && Reflect.ownKeys(submission).length === 1,
+        'Only the invoking session may answer');
+      const window = handleSession(dir, record, context, step, 'submit');
+      collect(dir, record, step);
+      const outcome = consider(record, step, { text, via: 'mcp' });
+      if (outcome === 'accepted') {
+        const h = e.handling;
+        e.answer.handoff = h.id;
+        h.accepted = sessionStamp(record, step, 'session-answer',
+          { prior: digest(h.resumptions.at(-1) ?? h.opened), answer: e.answer.hash }, window);
+      }
+      return outcome;
+    }
     if (controlled(record.route)) {
       requireRoute(!switchTo && submission && !submission.repair, 'Pilot receipt required');
       const attempt = e.attempts.at(-1);
       const { details, units } = context.invoice ?? {};
       verifyInvoice(dir, record, details, attempt, units, submission.text);
-      requireRoute(e.issued?.id === attempt.id && !attempt.settlement?.result
+      // A paid but unusable return cannot be accepted by replaying
+      // the invoice after an approval is restored.
+      requireRoute(e.issued?.id === attempt.id && (!attempt.settlement ||
+        (attempt.settlement.outcome === 'answered' && e.answer &&
+          digest(attempt.settlement.details) === digest(details)))
         && details.usage && digest(submission.usage?.usage) === digest(details.usage)
         && submission.usage?.provider === details.provider && submission.usage?.model === details.model
         && submission.usage?.usd === units / 1000000, 'Unmatched pilot usage');

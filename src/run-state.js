@@ -3,11 +3,13 @@
 // the seat-status Map, installs chain.js's progressHook, and writes the file atomically: this
 // module only computes values from data already in hand.
 import { digest, omitted } from './route-store.js';
+import { completedSession } from './handling.js';
 import { deliveryIssue, stepOf } from './route-decision.js';
 import { isPass } from './creative-return.js';
 
 export function sealed(step) {
   const e = step?.execution;
+  if (e?.handling) return completedSession(step);
   const last = e?.attempts.at(-1);
   return !!(last && e.answer && !e.conflict && !deliveryIssue(e) && ['answered', 'awaiting'].includes(last.settlement?.outcome)
     && last.packet === step.decision.packet.hash && e.answer.hash === digest(e.answer.text));
@@ -26,7 +28,8 @@ export function creativeState(record) {
     return [{ id: d.id, role: frame.role, participant: frame.participant, complete: done,
       omitted: omitted(record, d.id)?.reason ?? null,
       pass: done && isPass(answer), packet: step?.decision.packet.hash ?? null,
-      bytes: e?.attempts.at(-1)?.inputBytes ?? null, exposure: e?.attempts.at(-1)?.exposure ?? null,
+      bytes: e?.handling?.inputBytes ?? e?.attempts.at(-1)?.inputBytes ?? null,
+      exposure: e?.handling ? (done ? 'delivered' : 'possible') : e?.attempts.at(-1)?.exposure ?? null,
       hash: done ? e.answer.hash : null, sources: e?.frame?.sources ?? [], omissions: e?.frame?.omissions ?? [] }];
   });
   const participants = turns.filter(t => t.participant);
@@ -75,6 +78,7 @@ export function proposalProgress(record, funding, mismatch) {
     interaction: record.window ? { used: completed.filter(t => t.role === 'collaboration').length,
       ended: record.window.reason ?? null } : null,
     ...(current && { illustration: { reserve: current.reserve, free: current.free } }),
+    ...(funding.handling && { handling: funding.handling }),
     spent: funding.spent, held: funding.held, outstanding: funding.unresolved.length, next,
     complete: funding.complete, cancelled: funding.cancelled, compatibility: mismatch };
 }

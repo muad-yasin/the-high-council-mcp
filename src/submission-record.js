@@ -10,6 +10,19 @@ export const sha = text => createHash('sha256').update(text).digest('hex');
 export const commitment = record => sha(JSON.stringify(record));
 export const externalUsage = record => ({ ...record.usage, submissionSha256: commitment(record) });
 
+// A complete private record is installed before publishing its derived
+// files. This checksum detects damage to that single record. The run,
+// request, original reply, producer and authority are checked separately.
+export function privateSubmission(data) {
+  return { ...data, savedSha256: commitment(['submission/1', data]) };
+}
+
+export function intactSubmission(record) {
+  if (record?.version !== 2 || typeof record.savedSha256 !== 'string') return false;
+  const { savedSha256, ...data } = record;
+  return savedSha256 === privateSubmission(data).savedSha256;
+}
+
 export function decoded(text) {
   try {
     const value = JSON.parse(text);
@@ -34,6 +47,7 @@ export function recordedRequest(request) {
 
 export function committedCopy(record, usage, dir, read) {
   const { stage, origin, repair, text } = record;
+  if (Object.hasOwn(record, 'savedSha256') && !intactSubmission(record)) return false;
   if (!origin || !usage || !record.usage || typeof text !== 'string') return false;
   if (repair === true) {
     if (!same(usage, record.usage)) return false;
@@ -53,6 +67,13 @@ export function committedCopy(record, usage, dir, read) {
   }
   if (repair !== undefined || record.usage.provider !== 'external' || record.usage.model !== 'session'
     || record.usage.submissionVersion !== 2 || usage.submissionSha256 !== commitment(record)) return false;
+  // A complete body can still be waiting for its first use. Check the
+  // same question and peer record that the publisher committed to it.
+  const question = read(dir, 'NEEDS-' + stage + '.md').text;
+  const peer = read(dir, stage + '.claim.json');
+  const claimant = peer.missing ? null : decoded(peer.text);
+  if (typeof question !== 'string' || sha(question) !== origin.needs
+      || claimant === undefined || commitment(claimant) !== origin.claims) return false;
   const request = decoded(read(dir, stage + '.prompt.json').text);
   if (!request || recordedRequest(request) !== origin.request) return false;
   const hash = sha(text).slice(0, 12);

@@ -11,12 +11,14 @@
 // A subfolder, not a renamed file next to the live ones: resume-brief.js, shape-rounds.js and
 // verdict-stats.js all read the run folder's own `*.md` files as stages, and an old answer must
 // never be read as a finished one.
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { checkPublication, publishOnce, syncDirectory } from './atomic-publication.js';
 import { join } from 'node:path';
 import { usdFigure } from './usd-figure.js';
 import { billedFieldsOf, discardedFieldOf } from './billed-facts.js';
 
 import { SUPERSEDED_DIR, nextSupersededN } from './superseded-n.js';
+import { fileOldStage, movingUsage } from './stage-archive.js';
 import { basisField } from './counted-bases.js';
 // The two live in a LEAF module (node imports only) so verdict-envelope.js, which providers.js imports, does not drag usd-figure -> cost -> roles into providers.js's closure (test/no-digest-in-prompt-paths.test.js).
 export { SUPERSEDED_DIR, nextSupersededN };
@@ -24,20 +26,46 @@ export { SUPERSEDED_DIR, nextSupersededN };
 /**
  * Move a stage's files (`<label>.md`, `<label>.usage.json`, `<label>.prompt.json`) into
  * `superseded/` as `<label>.<n>.*`, n counting up from 1 per label. Returns the n used, or null if
- * the stage had no files. Never overwrites and never deletes.
+ * the stage had no files. Retire an original only after verifying its archive.
  */
-export function archiveSuperseded(runDir, label) {
-  const files = ['md', 'usage.json', 'submission.json', 'prompt.json'].filter(ext => existsSync(join(runDir, `${label}.${ext}`)));
-  if (!files.length) return null;
+export function archiveSuperseded(runDir, label, options) {
+  return fileOldStage(runDir, label, options);
+}
+
+// A bill can arrive after the directory was read. Keep it and pick another
+// free name for this same call. An unrelated error (including EEXIST with no
+// occupant) goes through the normal reservation fallback.
+function saveCost(runDir, label, kind, body) {
   const dir = join(runDir, SUPERSEDED_DIR);
-  mkdirSync(dir, { recursive: true });
-  const n = nextSupersededN(runDir, label);
-  // usage first and text last, the same order the CLI writes a stage in: a crash in between leaves
-  // the text in place, so the stage still reads as cached and is judged again on the next resume.
-  for (const ext of ['usage.json', 'prompt.json', 'submission.json', 'md']) {
-    if (files.includes(ext)) renameSync(join(runDir, `${label}.${ext}`), join(dir, `${label}.${n}.${ext}`));
+  if (mkdirSync(dir, { recursive: true })) syncDirectory(runDir);
+  if (!lstatSync(dir).isDirectory()) throw new Error('Invalid cost folder');
+  for (let n = 1; ; n++) {
+    const name = label + '.' + kind + '-' + n + '.usage.json';
+    const file = join(dir, name);
+    if (existsSync(file)) continue;
+    try {
+      publishOnce(dir, name, body);
+      return file;
+    } catch (error) {
+      if (error.published || error.code !== 'EEXIST' || !existsSync(file)) throw error;
+    }
   }
-  return n;
+}
+
+// On a resuming stage, defer an occupied name to the cache so the person
+// sees which orphan or refusal is blocked. Check again before reserving.
+export function costFolderProblem(runDir, { probe = false, stage = false } = {}) {
+  const dir = join(runDir, SUPERSEDED_DIR);
+  try {
+    const item = lstatSync(dir, { throwIfNoEntry: false });
+    if (!item || (item.isFile() && stage)) return null;
+    // A-DRAFT
+    if (!item.isDirectory()) return 'Cannot save costs. Keep this run intact and check its superseded folder.';
+    return probe ? checkPublication(dir) || (stage && checkPublication(dir, runDir)) : null;
+  } catch (error) {
+    // A-DRAFT
+    return 'Cannot check the superseded cost folder (' + (error.code || error.message) + '). Check the run before continuing.';
+  }
 }
 
 /**
@@ -48,13 +76,8 @@ export function archiveSuperseded(runDir, label) {
 export function recordLostCharge(runDir, label, { provider = null, model = null, usd = 0, reason = '', reservationId = null, kind = null, ms = null, cause = null, host = null, providerCode = null, endpoint = null, capName = null, resumed = null, reachedProvider = false, providerReportedCost = null, generationId = null, basis = null } = {}) {
   // A $0 charge is still no charge file (spend readers add this folder in; a file here would be a second kind of record for them to read). A resume that followed a $0 attempt (a seat that does not bill) is recorded in its own file instead.
   if (!(Number(usd) > 0)) return Number.isInteger(resumed) && resumed > 0 ? recordFreeResume(runDir, { label, provider, model, resumed, cause }) : null;
-  const dir = join(runDir, SUPERSEDED_DIR);
-  mkdirSync(dir, { recursive: true });
-  let n = 1;
-  while (existsSync(join(dir, `${label}.charge-${n}.usage.json`))) n++;
-  const path = join(dir, `${label}.charge-${n}.usage.json`);
   // 0.8.3 M2 (D18): the reservation the charge belongs to, and whether it is the discarded attempt's waste or the billed, unreadable call itself. Both additive; absent when the call wrote no reservation.
-  writeFileSync(path, JSON.stringify({ provider, model, usage: { input: 0, output: 0 }, usd: Number(usd), reason, ...(reservationId ? { reservationId } : {}), ...(kind ? { kind } : {}),
+  return saveCost(runDir, label, 'charge', JSON.stringify({ provider, model, usage: { input: 0, output: 0 }, usd: Number(usd), reason, ...(reservationId ? { reservationId } : {}), ...(kind ? { kind } : {}),
     // 0.8.4 S5-04 (additive): `ms`, measured as a stage's own usage file measures it (from the start of the invoke(), retries and waits included). Absent when the caller measured none (a waste charge).
     ...(Number.isFinite(ms) && ms >= 0 ? { ms } : {}),
     // 0.8.4 S6-01 (additive): what the failed call said about itself (providers.js failureFactsOf: tokens only, no message text): the cause chain, the request host, a 200 body's error code. Absent when the failure said none.
@@ -69,7 +92,6 @@ export function recordLostCharge(runDir, label, { provider = null, model = null,
     ...billedFieldsOf({ providerReportedCost, generationId }),
     // 0.8.4 unit 6 (D11, additive): what the amount stands for (src/counted-bases.js): provider_usage, typical_error, expected_retry, worst_case, or token_priced for a discarded attempt's waste. Absent on a record written without one.
     ...basisField({ basis }) }));
-  return path;
 }
 
 const FREE_RESUMES_FILE = 'network-resumes.jsonl';
@@ -101,17 +123,10 @@ export function resumesUsedIn(runDir) {
  * 0.8.1 FX-1 (P1): one paid call that is not a stage of the run (`council handoff --from-run`) is recorded as its own
  * file, `<label>.call-<n>.usage.json`, with the real usage object (recordLostCharge's sibling; that one writes zero
  * tokens by design). Every spend reader and a resume's cap already add this folder in, so no reader is new. Written
- * atomically (temp file, then rename); never overwrites.
+ * atomically with an exclusive hard link.
  */
 export function recordCall(runDir, label, { provider = null, model = null, usage = null, usd = 0, ms = null, promptHash = null, reservationId = null, providerReportedCost = null, generationId = null, discardedAttempt = null, basis = null } = {}) {
-  const dir = join(runDir, SUPERSEDED_DIR);
-  mkdirSync(dir, { recursive: true });
-  let n = 1;
-  while (existsSync(join(dir, `${label}.call-${n}.usage.json`))) n++;
-  const path = join(dir, `${label}.call-${n}.usage.json`);
-  writeFileSync(`${path}.tmp`, JSON.stringify({ provider, model, usage, usd: Number(usd) || 0, ms, promptHash, ...(reservationId ? { reservationId } : {}), ...basisField({ basis }), ...billedFieldsOf({ providerReportedCost, generationId }), ...discardedFieldOf({ discardedAttempt }) }));   // 0.8.4 units 1-2 (additive): the provider-reported figure + its unverified marker + the generation id, beside usd; and the split of a thinking retry that answered
-  renameSync(`${path}.tmp`, path);
-  return path;
+  return saveCost(runDir, label, 'call', JSON.stringify({ provider, model, usage, usd: Number(usd) || 0, ms, promptHash, ...(reservationId ? { reservationId } : {}), ...basisField({ basis }), ...billedFieldsOf({ providerReportedCost, generationId }), ...discardedFieldOf({ discardedAttempt }) }));   // 0.8.4 units 1-2 (additive): the provider-reported figure + its unverified marker + the generation id, beside usd; and the split of a thinking retry that answered
 }
 
 /**
@@ -126,7 +141,7 @@ export function supersededStagesOf(runDir) {
   try { names = existsSync(dir) ? readdirSync(dir) : []; } catch { return []; }
   const out = [];
   for (const f of names) {
-    if (!f.endsWith('.usage.json')) continue;
+    if (!f.endsWith('.usage.json') || movingUsage(runDir, f)) continue;
     const label = `${SUPERSEDED_DIR}/${f.replace(/\.usage\.json$/, '')}`;
     let u = null;
     try { u = JSON.parse(readFileSync(join(dir, f), 'utf8')); } catch { out.push({ label, provider: null, model: null, usd: 0, reservationId: null, kind: null, unknown: true }); continue; }

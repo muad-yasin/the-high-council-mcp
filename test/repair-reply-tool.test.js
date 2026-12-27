@@ -4,6 +4,7 @@
 // A call that resumes the run spawns a detached child; every group whose call can resume waits for that child to exit before it ends.
 import test, { before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, cpSync, renameSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -109,7 +110,23 @@ describe('a near_json repair with text', () => {
     assert.deepEqual(rows, [pick(paid, ['provider', 'model', 'usd'])], JSON.stringify(report.stages.filter(s => s.label === w.stage)));
   });
   test('RR-6 originals/ keeps the original reply byte for byte, beside the accepted pause record and the request', () => {
-    assert.deepEqual({ files: readdirSync(join(w.dir, 'originals')).sort(), original: originalText(w) }, { files: [`${w.stage}.1.md`, `${w.stage}.1.needs.md`, `${w.stage}.1.repair.json`].sort(), original });
+    // CHANGED ACCEPTED TEST (0.8.5 recovery). Keep all three exact archive
+    // names and the original. The fourth private file records first use
+    // independently of the unmodified charge. No extra files are allowed.
+    const receipt = `${w.stage}.1.used.submission.json`;
+    const archive = join(w.dir, 'originals');
+    const stored = JSON.parse(readFileSync(join(archive, receipt), 'utf8'));
+    const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+    const copy = JSON.parse(readFileSync(join(w.dir, `${w.stage}.submission.json`), 'utf8'));
+    const run = JSON.parse(readFileSync(join(w.dir, 'run.json'), 'utf8'));
+    const names = [`${w.stage}.1.md`, `${w.stage}.1.needs.md`, `${w.stage}.1.repair.json`, receipt];
+    assert.deepEqual({
+      files: readdirSync(archive).sort(), original: originalText(w), stored,
+      usage: readFileSync(join(w.dir, `${w.stage}.usage.json`), 'utf8'),
+    }, {
+      files: names.sort(), original, usage: usageBefore,
+      stored: { version: 1, submissionSha256: digest(copy), consumed: 2, sittingSha256: digest(run.sittings[1]) },
+    });
   });
   test('RR-7 a second call is refused: a stage is repaired once', () => {
     assert.equal(second.error, `"${w.stage}" was already repaired (or its repair was declined); a stage is repaired once, so nothing was written`, JSON.stringify(second).slice(0, 400));

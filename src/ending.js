@@ -56,8 +56,12 @@ const finalReadOf = x => x?.finalRead ?? x?.final_read;
 function awaitingOwner(x) {
   const review = (x?.signed_text ?? x?.signedText)?.review;
   const rows = (x?.severity ?? x?.severityRun)?.sustains;
-  return (Array.isArray(rows) && rows.some(r => r.version === CANDIDATE_RUN.version && r.holding))
-    || (review?.version === CANDIDATE_RUN.version && Array.isArray(review.open) && review.open.some(r => r.holding));
+  // Refusing to resume an older private revision must never clear
+  // a hold recorded by that revision in a historical report.
+  const known = version => version === CANDIDATE_RUN.version ||
+    ['0.8.5-dev.1', '0.8.5-dev.2', '0.8.5-dev.3', '0.8.5-dev.4'].includes(version);
+  return (Array.isArray(rows) && rows.some(r => known(r?.version) && r.holding))
+    || (known(review?.version) && Array.isArray(review.open) && review.open.some(r => r.holding));
 }
 
 /** What a recorded `ending` says about agreement: true (agreed), false (not agreed), null (no ending: the reader keeps its own rule). */

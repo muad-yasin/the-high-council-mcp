@@ -8,7 +8,8 @@
 //
 // Exit 0 recorded, 2 refused (nothing written), 1 recorded in the sidecar but a derived copy could not be written (the next note-add rebuilds both from the sidecar).
 import { hasRoute } from './route-store.js';
-import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, unlinkSync, appendFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, unlinkSync, appendFileSync } from 'node:fs';
+import { writeAndSync } from './atomic-publication.js';
 import { join, resolve } from 'node:path';
 import { LOCK_HEADING, LOCK_MARKER } from './criteria-lock.js';
 import { claimText } from './roles.js';
@@ -117,7 +118,7 @@ export function notesInHandoff(text) {
 function writeTmp(path, text) {
   const tmp = `${path}.tmp-${process.pid}`;
   const fd = openSync(tmp, 'w');
-  try { writeSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
+  try { writeAndSync(fd, text); } finally { closeSync(fd); }
   return tmp;
 }
 

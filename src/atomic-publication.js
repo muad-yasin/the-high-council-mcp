@@ -1,7 +1,7 @@
 // An answer's name is its publication point. Direct 'wx' at that name
 // would let another reader mistake half a reply for a completed stage.
 // The contract writer can rely on a separate ledger. Stage readers cannot.
-import { closeSync, fstatSync, fsyncSync, linkSync, lstatSync, openSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, fsyncSync, linkSync, lstatSync, openSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
@@ -16,6 +16,15 @@ export function syncDirectory(dir) {
   if (process.platform === 'win32') return;
   const fd = openSync(dir, 'r');
   try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+
+// A successful write can return fewer bytes than requested. Keep the
+// single-write rule for ledgers and refuse to publish a partial view.
+export function writeAndSync(fd, text) {
+  if (writeSync(fd, text) !== Buffer.byteLength(text)) {
+    throw Object.assign(new Error('Incomplete record write'), { code: 'EIO' });
+  }
+  fsyncSync(fd);
 }
 
 // The descriptor is a newly created, empty regular file. Account for
@@ -80,6 +89,11 @@ export function publishOnce(dir, name, data, { ownerOnly = false, from = dir, pr
     linked = true;
     if (!sameFile(dest, mine)) throw new Error('Publication changed');
     syncDirectory(dir);
+  } catch (error) {
+    // A visible payment whose directory flush failed is still counted.
+    // Report the failure without reserving the same call a second time.
+    if (linkedCopy(tmp, dest) && mine && sameFile(tmp, mine)) error.published = true;
+    throw error;
   } finally {
     if (probe && linked) discard(dest, mine);
     discard(tmp, mine);

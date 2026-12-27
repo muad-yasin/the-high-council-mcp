@@ -37,13 +37,17 @@ test('RID-2 the three call sites use that ONE function: none defines its own (no
 // the whole graph stays acyclic below the API, MCP and tree entry points.
 test('RID-3 no import cycle: every local dependency of the file reader is accounted for', async () => {
   const edges = {
-    'run-files.js': ['./return-path.js', './route-store.js', './stage-view.js'],
+    'run-files.js': ['./atomic-publication.js', './return-path.js', './route-store.js', './stage-view.js', './submission-record.js'],
+    'atomic-publication.js': [],
+    'submission-record.js': ['./json-keys.js'],
+    'json-keys.js': [],
     'route-store.js': ['./run-lock.js', './run-revision.js'],
     'run-lock.js': [],
     'run-revision.js': ['./inactive-boundary.js'],
     'inactive-boundary.js': [],
     'stage-view.js': ['./route-readiness.js', './route-store.js', './run-revision.js'],
-    'route-readiness.js': ['./route-store.js'],
+    'route-readiness.js': ['./handling.js', './route-store.js'],
+    'handling.js': ['./route-store.js'],
     'return-path.js': ['./hidden-chars.js'],
     'hidden-chars.js': [],
   };

@@ -36,8 +36,8 @@ async function fixture(extraEnv = {}) {
 }
 
 // One stdio session; `answer(request)` is called for each server-to-client elicitation request and returns the result object.
-function session(f, { elicitation = true, answer = null } = {}) {
-  const child = spawn(process.execPath, [cli, '--mcp'], { cwd: f.work, env: f.env });
+function session(f, { elicitation = true, answer = null, prelude = null } = {}) {
+  const child = spawn(process.execPath, [...(prelude ? ['--import', prelude] : []), cli, '--mcp'], { cwd: f.work, env: f.env });
   const waiting = new Map(); const asked = []; let buf = ''; let n = 0;
   child.stdout.on('data', d => {
     buf += d; let nl;
@@ -192,9 +192,9 @@ test('resume_run asks too: a run left waiting for its limit (client cancelled) i
   } finally { await s.close(); f.srv.close(); }
 });
 
-test('submit_stage NEVER asks (DR-3: it can never reach a gate): a resume that exits 21 comes back as the awaiting result naming resume_run, zero dialogs, zero requests', async () => {
+test('submit_stage with a different seat before first use preserves the answer and stops even before a cap gate', async () => {
   const f = await fixture();
-  // a FREE external-seat chain pauses at its builder; the chain file is then changed to hold a paid seat, so the resume that submit_stage starts needs a limit the run does not have
+  // a FREE external-seat chain pauses at its builder; the chain file is then changed to hold a paid seat, so the submitted answer no longer matches the run that would consume it
   const ext = JSON.parse(readFileSync(join(root, 'chains', 'mock-external.json'), 'utf8'));
   writeFileSync(join(f.work, 'chains', 'c.json'), JSON.stringify({ ...ext, name: 'c' }));
   const s = session(f, { answer: () => ({ action: 'accept', content: { limit_usd: 4 } }) });
@@ -207,8 +207,45 @@ test('submit_stage NEVER asks (DR-3: it can never reach a gate): a resume that e
     const paidAfter = { ...ext, name: 'c', seats: { ...ext.seats, criteria: PAID(f.srv.address().port) } };
     writeFileSync(join(f.work, 'chains', 'c.json'), JSON.stringify(paidAfter));
     const r = await s.call('submit_stage', { run: started.run, stage: waiting[0].stage ?? waiting[0], content: 'An answer.\n' });
+    const dir = join(f.work, 'runs', started.run);
+    assert.equal(r.exitCode, 2, JSON.stringify(r));
+    assert.equal(r.resumed, false);
+    assert.equal(r.written, 'build.md');
+    assert.match(r.logTail, /saved submission does not match/);
+    assert.equal(readFileSync(join(dir, 'build.md'), 'utf8'), 'An answer.\n');
+    assert.ok(!readdirSync(dir).includes(LEDGER_FILE));
+    assert.equal(s.asked.length, 0, 'submit_stage opened no dialog');
+    assert.equal(f.count(), 0);
+  } finally { await s.close(); f.srv.close(); }
+});
+
+test('submit_stage NEVER asks (DR-3: it can never reach a gate): a resume that exits 21 comes back as the awaiting result naming resume_run, zero dialogs, zero requests', async () => {
+  const f = await fixture();
+  // Pay only after the external builder. A formatting change leaves the
+  // request identical but changes the chain file bound by the spending gate.
+  const ext = JSON.parse(readFileSync(join(root, 'chains', 'mock-external.json'), 'utf8'));
+  const paid = { ...ext, name: 'c', seats: { ...ext.seats, reviser: PAID(f.srv.address().port) } };
+  const chainFile = join(f.work, 'chains', 'c.json');
+  writeFileSync(chainFile, JSON.stringify(paid));
+  const starter = session(f, { answer: () => ({ action: 'accept', content: { limit_usd: 4 } }) });
+  let started;
+  try {
+    started = await starter.call('start_run', START);
+    assert.equal(started.started, true, JSON.stringify(started));
+    assert.equal(starter.asked.length, 1, 'a real gate at start');
+  } finally { await starter.close(); }
+  const s = session(f, { answer: () => ({ action: 'accept', content: { limit_usd: 4 } }) });
+  try {
+    let waiting = [];
+    for (let i = 0; i < 100 && !waiting.length; i++) { await new Promise(r => setTimeout(r, 100)); waiting = (await s.call('external_prompt', { run: started.run })).waiting ?? []; }
+    assert.ok(waiting.length, 'the run paused at an external seat');
+    writeFileSync(chainFile, JSON.stringify(paid, null, 2));
+    const r = await s.call('submit_stage', { run: started.run, stage: waiting[0].stage ?? waiting[0], content: 'An answer.\n' });
     assert.equal(r.state, 'awaiting_user_cap', JSON.stringify(r));
     assert.equal(r.requires_user, true);
+    const dir = join(f.work, 'runs', started.run);
+    assert.equal(readFileSync(join(dir, 'build.md'), 'utf8'), 'An answer.\n');
+    assert.equal(ledger(dir).filter(l => l.event === 'gate_answered').length, 1, 'only the first limit was approved');
     assert.match(r.hint, /resume_run asks for it/, 'the result names the call that asks');
     assert.match(r.next, /gate answer/, 'and the terminal step stays');
     assert.equal(s.asked.length, 0, 'submit_stage opened no dialog');
@@ -228,5 +265,40 @@ test('THE BUDGET: a client that never answers the dialog: start_run returns the 
     assert.ok(took > 15000 && took < 25000, `returned after ${took} ms: inside the 25 s budget, after the 20 s dialog window`);
     assert.equal(readGateAnswer(join(f.work, 'runs', r.run), 'g1').status, 'pending');
     assert.equal(f.count(), 0);
+  } finally { await s.close(); f.srv.close(); }
+});
+
+test('start_run counts a slow policy check against the same dialog budget', { timeout: 60000 }, async () => {
+  const f = await fixture();
+  writeFileSync(join(f.work, 'policy.json'), '{}');
+  // Exercise the real child and policy check. Advance only this server's
+  // clock at its return, past the 20 s available to elicit a limit.
+  const prelude = join(f.work, 'after-dry-run.mjs');
+  writeFileSync(prelude, `
+    import child from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { writeFileSync } from 'node:fs';
+    const original = child.execFileSync;
+    child.execFileSync = function (command, args, ...rest) {
+      const result = original.call(this, command, args, ...rest);
+      if (args?.includes('--dry-run')) {
+        const now = Date.now;
+        Date.now = () => now() + 21000;
+        writeFileSync('policy-elapsed', '21', { flag:'wx' });
+      }
+      return result;
+    };
+    syncBuiltinESMExports();
+  `);
+  const s = session(f, { prelude });
+  try {
+    const r = await s.call('start_run', START);
+    assert.equal(readFileSync(join(f.work, 'policy-elapsed'), 'utf8'), '21');
+    assert.equal(r.started, false);
+    assert.equal(r.state, 'awaiting_user_cap');
+    assert.equal(r.requires_user, true);
+    assert.equal(readGateAnswer(join(f.work, 'runs', r.run), 'g1').status, 'pending');
+    assert.equal(f.count(), 0);
+    assert.equal(s.asked.length, 0, 'expired dialog window must not be restarted');
   } finally { await s.close(); f.srv.close(); }
 });

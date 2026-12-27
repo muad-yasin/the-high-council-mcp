@@ -91,7 +91,13 @@ test('RES-7 only the refusal scans ask for the exemption: the files that pass `e
   // 14 Oct 2026: stage-submission.js joined (submit_stage's answer scan and prepare_stage_prompt's bundle scan): a small file that only REFUSES on input, never redacts.
   // 4 Nov 2026: repair-reply.js joined (MCP repair_reply's scan of a repaired reply's text): a refusal scan on input that never redacts; a repair refuses exactly what submit_stage refuses.
   // 8 Nov 2026 (found-secret pause): outbound-scan.js joined (inputValueHashes hashes the values the INPUT scan refuses, with the input scan's own options, so a person's start flag allows exactly what the input scan found): it never redacts. OLD list: cli.js, pii-gate.js, repair-reply.js, run-preflight.js, stage-submission.js.
-  // The inactive route also checks input. Keep the existing six callers
+  // Recovery repeats the ordinary submission check before finishing a
+  // committed external answer. Pin its one use separately from redaction.
+  const recovery = strip('submission-recovery.js');
+  assert.deepEqual(recovery.match(/exemptReservedHosts\s*:\s*true/g), ['exemptReservedHosts: true']);
+  assert.match(recovery, /&& !secretShapesIn\(text, \{ exemptReservedHosts: true \}\)\.length\);/);
+  assert.doesNotMatch(recovery, /\bredact(?:Secrets|Text)\s*\(/);
+  // The inactive route also checks input. Keep the ordinary callers
   // pinned independently. Each additional use must be a refusal only.
   const inputs = ['creative-program.js', 'creative-window.js', 'flash-solo.js', 'owner-provenance.js', 'stage-receipt.js'];
   for (const f of inputs) {
@@ -100,5 +106,5 @@ test('RES-7 only the refusal scans ask for the exemption: the files that pass `e
     assert.match(source, /secretShapesIn\([^\n]*?, \{ exemptReservedHosts: true \}\)\.length/, f);
     assert.doesNotMatch(source, /\bredact(?:Secrets|Text)\(/, f);
   }
-  assert.deepEqual(passers.filter(f => !inputs.includes(f)), ['cli.js', 'outbound-scan.js', 'pii-gate.js', 'repair-reply.js', 'run-preflight.js', 'stage-submission.js'], `the files that pass the exemption: ${JSON.stringify(passers)}`);
+  assert.deepEqual(passers.filter(f => !inputs.includes(f)), ['cli.js', 'outbound-scan.js', 'pii-gate.js', 'repair-reply.js', 'run-preflight.js', 'stage-submission.js', 'submission-recovery.js'], `the files that pass the exemption: ${JSON.stringify(passers)}`);
 });

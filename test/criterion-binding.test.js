@@ -66,6 +66,38 @@ for (const [official, changed] of pairs) {
   });
 }
 
+test('an exact already numbered title belongs to its own slot, independent of row order', () => {
+  for (const prefix of ['C1 ', 'C1: ', 'Criterion 1. ', '1. ', '(1) ']) {
+    const title = prefix + 'Keep 12 MB free.';
+    const list = [title, 'C2 The plan names an owner'];
+    const reply = table(list[1], title);
+    assert.equal(signoffTableGap(reply, list), null, title);
+    assert.deepEqual(reply.criteria.map(r => rowCriterionIndex(reply, list).get(r)), [1, 0]);
+    assert.deepEqual(metEvidenceFor(reply, list, 0), [reply.criteria[1].evidence]);
+    assert.equal(criterionConflict(title, title, 1), false);
+    assert.equal(criterionIndexOf(title, [...list].reverse()), -1);
+    assert.equal(criterionIndexOf(prefix + 'Keep 12 Mb free.', list), -1);
+    assert.ok(signoffTableGap(table(title, 'C1', list[1]), list));
+  }
+});
+
+test('both readings of a labelled title must point to the same entry', () => {
+  const title = 'Keep exactly 12 MB free.';
+  for (const [label, list] of [
+    ['C1 ' + title, [title, 'C1 ' + title]],
+    ['C1 ' + title, ['C1 ' + title, title]],
+    ['1. ' + title, [title, '1. ' + title]],
+    ['C1: C2 ' + title, ['C2 ' + title, other]],
+    ['C1: ' + title, [title, title]],
+  ]) {
+    const reply = table(label, 'C2');
+    assert.equal(criterionIndexOf(label, list), -1, label);
+    assert.deepEqual(metEvidenceFor(reply, list, 0), []);
+    assert.ok(signoffTableGap(reply, list));
+    assert.equal(signoffTableGap(table('C2', 'C1'), list), null);
+  }
+});
+
 test('IDs belong to this list and text accompanying one must match that exact entry', () => {
   const list = ['Leave copies.', 'Remove copies.'];
   const good = table('C2: Remove copies.', 'C1');

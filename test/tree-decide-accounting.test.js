@@ -64,7 +64,20 @@ test('an acceptance covers EXACTLY the problems it named, as they read then: the
   // the same problem with different figures: a usage file of another amount appears (1 record carries the id, not matching)
   writeFileSync(join(c.dir, 'build.usage.json'), JSON.stringify({ provider: 'openrouter', model: 'm', usage: { input: 1, output: 1 }, usd: 0.3, reservationId: 'r1' }));
   const g = gateTree(c.t.rootDir);
-  assert.equal(g.ok, false, 'other figures: a new stop'); assert.deepEqual(codes(g), ['settlement_without_evidence']); assert.match(g.problems[0].detail, /\(1 carry the id\)/, 'the same code with different figures (one record now carries the id)');
+  assert.equal(g.ok, false, 'other figures: a new stop');
+  assert.deepEqual(codes(g), ['usage_unreadable', 'settlement_without_evidence']);
+  assert.match(g.problems[1].detail, /\(1 carry the id\)/, 'the same code with different figures (one record now carries the id)');
+  assert.deepEqual(g.problems[0].keys, [], 'a contradictory amount needs its records restored');
+  assert.deepEqual(g.problems[1].keys, [c.key]);
+  assert.equal(g.treeSpentUsd, 1, 'the unmatched settlement is covered up to its full reservation');
+  const again = decide(c, { accounting: 'R/M1' }, ['R/M1', 'y']);
+  assert.equal(await again.run(), 0, again.io.shown() + again.io.errors());
+  assert.match(again.io.shown(), /are NOT covered by this decision:\n  1\. usage_unreadable/);
+  const still = gateTree(c.t.rootDir);
+  assert.equal(still.ok, false, 'accepting a keyed charge cannot resolve a contradiction');
+  assert.deepEqual(codes(still), ['usage_unreadable']);
+  assert.equal(still.treeSpentUsd, 1);
+  assert.deepEqual(still.problems[0].keys, []);
   unlinkSync(join(c.dir, 'build.usage.json'));
   assert.equal(gateTree(c.t.rootDir).ok, true, 'back to the figures that were accepted: covered again');
   // another code about the same reservation: the mirror disagrees with the run file

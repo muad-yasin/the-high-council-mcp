@@ -4,8 +4,8 @@
 // Writing. Every writer takes the tree lock (src/run-lock.js's `acquireRunLock` with `file: '.tree.lock'`: it throws instead of waiting, so a writer retries a bounded number of times), then, still under the lock:
 //   1. reads the whole file and validates its COMMITTED PREFIX: every complete line parses as an object of schema tree-events/1, with a known event name and the fields that event requires, and ids are unique;
 //   2. applies the TAIL RULE: bytes after the last newline are a write a crash cut short and were never committed. They are copied byte for byte to `events.torn-<n>.txt` (n counting up, never overwritten), fsynced,
-//      and only then is `events.jsonl` truncated back to its last complete line and fsynced. (src/spend-reservations.js meets the same case by writing a leading newline; here that would turn the fragment into a
-//      malformed COMPLETE line, which blocks, so the fragment is preserved and cut instead);
+//      and only then is `events.jsonl` truncated back to its last complete line and fsynced.
+//      A tree blocks on malformed complete lines. Ordinary reservations instead separate the uncommitted suffix in place.
 //   3. checks the transition table (src/tree-transitions.js) and refuses what it does not list;
 //   4. writes ONE line with ONE write and fsyncs it, before the action the event authorizes.
 // A malformed complete line is NOT repaired by code: the tree is `blocked: record_corrupt`, nothing but a `blocked` record is appended, and no paid start or resume runs anywhere in the tree until a person restores
@@ -13,7 +13,8 @@
 //
 // The whole of it is synchronous, on purpose: M2's mirror of a run's reservations is written from inside a paid call's path and must not yield between taking the lock and releasing it (src/run-lock.js refuses a
 // second acquire from the same process, so a yield with the lock held would let a parallel call refuse itself). Spend never appears in this file; amounts are only grants (PLAN 4.3).
-import { closeSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync, existsSync } from 'node:fs';
+import { closeSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, existsSync } from 'node:fs';
+import { writeAndSync } from './atomic-publication.js';
 import { basename, join } from 'node:path';
 import { acquireRunLock, RunLockedError } from './run-lock.js';
 import { sha256Of } from './thin-contract.js';
@@ -161,7 +162,7 @@ function cutTornTail(rootDir, record) {
 
 function writeLine(rootDir, line) {
   const fd = openSync(pathIn(rootDir, EVENTS_FILE), 'a');
-  try { writeSync(fd, `${JSON.stringify(line)}\n`); fsyncSync(fd); } finally { closeSync(fd); }
+  try { writeAndSync(fd, `${JSON.stringify(line)}\n`); } finally { closeSync(fd); }
 }
 
 /**
@@ -237,7 +238,7 @@ export function createTreeFile(rootDir, { rootCapUsd, chains, limits = DEFAULT_L
   const text = JSON.stringify(tree, null, 2);
   const tmp = `${file}.tmp-${process.pid}`;
   const fd = openSync(tmp, 'wx');
-  try { writeSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
+  try { writeAndSync(fd, text); } finally { closeSync(fd); }
   renameSync(tmp, file);
   fsyncDir(dir);
   return { tree, sha256: sha256Of(text) };

@@ -70,13 +70,14 @@ export function pendingLabels(dir, ordinary) {
 // A committed external answer or its paid repair is independent of the
 // mutable inbox. Keep unrelated usage (including a payment awaiting repair)
 // visible. An unreadable route must never be treated as an empty balance.
-export function stageUsageFiles(dir, { optional = false } = {}) {
+export function stageUsageFiles(dir, { optional = false, unknown } = {}) {
   const record = readRoute(dir);
   const files = new Map();
   try {
     for (const name of readdirSync(dir)) if (name.endsWith('.usage.json')) files.set(name, undefined);
   } catch (e) {
     if (!optional || record) throw e;
+    if (e.code !== 'ENOENT') unknown?.add('.');
     return files;
   }
   for (const { request: { choice: { stage } }, execution } of pauses(record)) {

@@ -15,10 +15,14 @@ const NOT_A_STAGE_FILE = new Set(['handoff-from-run.usage.json']);
 
 /** [{ label, usd, reservationId }] for every unreplayed paid file in `dir`, given the report's stage rows. Never throws. */
 export function unreplayedOf(dir, stages) {
+  return unreplayedFrom(stages, stageUsageFiles(dir, { optional: true }));
+}
+
+// Also works on the stage rows already read for this spend figure.
+export function unreplayedFrom(stages, files) {
   const rows = Array.isArray(stages) ? stages : [];
   const labels = new Set(rows.map(s => s?.label).filter(l => typeof l === 'string'));
   const ids = new Set(rows.map(s => s?.reservationId).filter(i => typeof i === 'string'));
-  const files = stageUsageFiles(dir, { optional: true });
   const out = [];
   for (const f of [...files.keys()].sort()) {
     if (NOT_A_STAGE_FILE.has(f)) continue;

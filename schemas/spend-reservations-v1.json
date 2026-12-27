@@ -17,11 +17,14 @@
     "capName": { "type": "string", "pattern": "^[a-z][a-z0-9]*$", "description": "reserved only, and only while per-provider spend caps are on (COUNCIL_SPEND_CAPS): the provider id of the cap this call counts against. Absent otherwise." },
     "reachedProvider": { "const": true, "description": "settled only (0.8.4): the request reached the provider (an HTTP 5xx answered) though no usage figure came back; the usd is THC's count. Absent otherwise." },
     "basis": { "enum": ["token_priced", "provider_usage", "typical_error", "expected_retry", "reserved_unsettled", "worst_case"], "description": "settled only (0.8.4): what the settled usd stands for (src/counted-bases.js). Absent on a line written without one." },
-    "standsFor": { "type": "string", "pattern": "^r[1-9][0-9]*$", "description": "reserved only (0.8.4): a worst-case line written to stand for a call whose record could not be written names the reservation it stands for, so one reader does not count that call twice. Absent otherwise." }
+    "standsFor": { "type": "string", "pattern": "^r[1-9][0-9]*$", "description": "reserved only (0.8.4): a worst-case line written to stand for a call whose record could not be written names the reservation it stands for, so one reader does not count that call twice. Absent otherwise." },
+    "usageById": { "const": true, "description": "On a reservation, match a payment record by this reservation id. Absent on older lines that may require historical matching." },
+    "afterReport": { "const": true, "description": "On a reservation identified by id, the call followed the run report. Its cost is outside that earlier total." }
   },
+  "dependentRequired": { "afterReport": ["usageById"] },
   "allOf": [
     { "if": { "properties": { "event": { "const": "reserved" } } }, "then": { "required": ["label", "seat", "usd"], "properties": { "usd": { "type": "number", "exclusiveMinimum": 0 } }, "not": { "anyOf": [{ "required": ["outcome"] }, { "required": ["basis"] }, { "required": ["reachedProvider"] }] } } },
-    { "if": { "properties": { "event": { "const": "settled" } } }, "then": { "required": ["outcome"], "not": { "anyOf": [{ "required": ["capName"] }, { "required": ["standsFor"] }] } } }
+    { "if": { "properties": { "event": { "const": "settled" } } }, "then": { "required": ["outcome"], "not": { "anyOf": [{ "required": ["capName"] }, { "required": ["standsFor"] }, { "required": ["usageById"] }, { "required": ["afterReport"] }] } } }
   ],
   "additionalProperties": false
 }

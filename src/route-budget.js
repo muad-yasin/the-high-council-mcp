@@ -8,12 +8,14 @@ import { acquireRunLock, ownsRunLock } from './run-lock.js';
 import { breachOf, reconcileDelivery, checkAuthority, checkCoreApproval, checkPin, remainingWork, stepOf } from './route-decision.js';
 import { checkPublication } from './atomic-publication.js';
 import { ROUTE_DIR, digest, requireRoute as need, readRoute, readRegular, updateRoute } from './route-store.js';
-import { applies, balances, checkFunding, quotation, routeQuote, units, UNIT } from './route-cost.js';
+import { applies, balances, checkFunding, attemptTotals, quotation, routeQuote, units, UNIT } from './route-cost.js';
 import { promptSha256Of } from './cache-integrity.js';
 import { verifyAllowance } from './flash-allowance.js';
 import { wouldBreach } from './cost.js';
 import { controlled } from './pilot-terms.js';
-import { claimPilot, billProof, checkPilotFolder } from './pilot-control.js';
+import { sessionStep, sessionSummary, SESSION } from './handling.js';
+import { invoiceStatus, pilotAccounts } from './pilot-invoice.js';
+import { claimPilot, recallPilot, billProof, checkPilotFolder, checkSessionAccess, sessionStamp } from './pilot-control.js';
 
 const groupFile = '.council-grant.lock';
 const clock = ctx => {
@@ -70,7 +72,7 @@ const ongoing = records => records.some(breachOf);
 export function verifyInvoice(dir, record, details, attempt, paid, text) {
   const step = record.steps.find(s => s.execution.attempts.includes(attempt));
   need(step, 'Unknown pilot attempt');
-  billProof(details, attempt, paid, text, { run: record.route.run, choice: step.request.choice });
+  billProof(details, attempt, paid, text, { run: record.route.run, route: record.route, choice: step.request.choice });
   for (const other of members(dir, record)) for (const s of other.steps) for (const a of s.execution.attempts)
     need((other.route.run === record.route.run && a.id === attempt.id)
       || a.settlement?.details?.id !== details.id, 'Duplicate pilot receipt');
@@ -99,11 +101,53 @@ function conditional(record, context, step, now) {
     && context.permitWindow?.(w.ref) === true, 'Window closed');
 }
 
+// A non-billable client action still needs the entire pair to be
+// authorized, funded and within its protected time allowance.
+export function handleSession(dir, record, context, step, action) {
+  const { route } = record;
+  const e = step.execution;
+  const h = e.handling;
+  need(sessionStep(route, step) && !record.paused && !record.cancelled && !e.attempts.length
+    && !e.issued && !e.repair && e.channel === 'mcp' && !e.conflict, 'Unavailable session stage');
+  checkAuthority(route, context, step.request.choice, 'mcp');
+  checkCoreApproval(record, context);
+  checkSessionAccess(route);
+  const group = members(dir, record);
+  // A retry or late copy can arrive while a different session stage is
+  // open. Revalidate that outstanding stage without issuing a new one.
+  const active = action === 'submit' && e.answer
+    ? record.steps.find(s => sessionStep(route,s) && !s.execution.answer && s.execution.handling)
+    : step;
+  const window = verifyAllowance(group,context,clock(context),active?.execution.handling?.id ?? null,dir);
+  if (action === 'submit') {
+    need(h && !context.invoice && !context.switchFromFile, 'Read the assigned session stage first');
+    return window;
+  }
+  need(!e.answer && remainingWork(record).ready.includes(step.request.id), 'Session stage unavailable');
+  const problem = checkPublication(dir, join(dir, ROUTE_DIR));
+  need(!problem, problem);
+  if (!h) {
+    const opened = sessionStamp(record, step, 'session-open', {}, window);
+    e.handling = { id: opened.body.challenge.id, packet: step.decision.packet.hash,
+      inputBytes: Buffer.byteLength(e.prompt.system) + Buffer.byteLength(e.prompt.user),
+      opened, resumptions: [] };
+  } else if (action === 'resume') {
+    h.resumptions.push(sessionStamp(record, step, 'session-resume',
+      { prior: digest(h.resumptions.at(-1) ?? h.opened) }, window));
+  } else {
+    need(window.now <= h.opened.body.now + step.request.choice.cost.duration, 'Session time exhausted');
+  }
+}
+
 export function fundedRequest(dir, context, inspect) {
   return transact(dir, context, record => {
     const group = members(dir, record);
     need(!ongoing(group), 'Reconciliation required');
     const { step, request } = inspect(record);
+    if (sessionStep(record.route, step)) {
+      handleSession(dir,record,context,step,context.resuming ? 'resume' : 'view');
+      return request;
+    }
     checkCoreApproval(record, context);
     const now = clock(context);
     activeWindow(record.route, step.request.choice.cost, now);
@@ -139,24 +183,62 @@ export function issueSoloFixture(dir, context, id, attemptId, sent) {
   });
 }
 
-// The controller, never a participant, supplies the seat and measured final
-// packet. For the offline path a byte ceiling bounds all input. A tokenizer
-// estimate alone is insufficient to enable another transport.
+// Save the identity while both locks are held. Nobody can cross the
+// external boundary until that write, the directory sync, the second
+// authorization and the separate confirmation have all succeeded.
+function pendingWire(record, context, id, wire) {
+  const { route } = record;
+  const { request: { choice }, execution } = evidence(record, context, id);
+  const attempt = execution.attempts.at(-1);
+  need(controlled(route) && attempt && !attempt.issue && !attempt.settlement && !execution.answer
+    && execution.issued?.id === attempt.id && wire.attempt === attempt.id
+    && wire.grant === digest(route) && wire.run === route.run && wire.label === choice.stage
+    && wire.packet === attempt.packet && wire.maximum === attempt.held, 'Unissued or repeated request');
+  return { attempt, choice, execution };
+}
+
 export function sealIssue(dir, context, id, wire) {
-  return transact(dir, context, record => {
+  const identity = digest(wire);
+  function checked(record, initial) {
     const { route } = record;
-    const { request: { choice }, execution } = evidence(record, context, id);
-    const attempt = execution.attempts.at(-1);
-    need(controlled(route) && attempt && !attempt.identity && !attempt.settlement && !execution.answer
-      && execution.issued?.id === attempt.id && wire.attempt === attempt.id
-      && wire.grant === digest(route) && wire.run === route.run && wire.label === choice.stage
-      && wire.packet === attempt.packet && wire.maximum === attempt.held, 'Unissued or repeated request');
+    const { attempt, choice, execution } = pendingWire(record, context, id, wire);
+    need((initial ? !attempt.identity : attempt.identity === identity) && digest(wire) === identity,
+      'Unissued or repeated request');
     checkAuthority(route, context, choice, execution.channel);
     const group = members(dir, record);
     const { now, duration, latestStart } = verifyAllowance(group, context, clock(context), attempt.id, dir);
     activeWindow(route, choice.cost, now);
-    attempt.identity = digest(wire);
-    return claimPilot(route, wire, now, latestStart, duration);
+    need(digest(wire) === identity, 'Changed request');
+    if (initial) {
+      attempt.identity = identity;
+      return;
+    }
+    attempt.issue = claimPilot(route, wire, now, latestStart, duration);
+    need(digest(wire) === identity && attempt.issue.body.challenge.identity === identity, 'Changed request');
+    return structuredClone(attempt.issue.body.challenge);
+  }
+  transact(dir, context, record => checked(record, true));
+  return transact(dir, context, record => checked(record, false));
+}
+
+// For an older checkpoint with the same issued ticket, only an
+// independently attested issue can supply a missing identity. There
+// is no negative proof here and therefore no release or reissue.
+export function recoverIssueProof(dir, context, id, wire) {
+  return transact(dir, context, record => {
+    const { execution } = evidence(record, context, id);
+    const a = execution.attempts.at(-1);
+    const identity = digest(wire);
+    need(controlled(record.route) && a && !a.settlement && !execution.answer
+      && execution.issued?.id === a.id && wire.attempt === a.id
+      && wire.grant === digest(record.route) && wire.run === record.route.run && wire.packet === a.packet
+      && wire.maximum === a.held && (!a.identity || a.identity === identity), 'Unmatched issue');
+    const proof = recallPilot(record.route, { ...a, identity });
+    if (proof) {
+      a.identity = identity;
+      a.issue = proof;
+    }
+    return { identity, consumed: proof ? true : null, held: a.held };
   });
 }
 
@@ -167,6 +249,7 @@ function admit(records, ctx, id, actual, dir) {
   const { request: { choice }, execution, decision } = step;
   const { cost } = choice;
   const q = quotation(cost);
+  need(cost.mode !== SESSION && q, 'Not a billable attempt');
   need(!record.cancelled && !record.paused, 'Stopped route');
   need(!ongoing(records), 'Reconciliation required');
   checkAuthority(route, ctx, choice, execution.channel);
@@ -188,6 +271,7 @@ function admit(records, ctx, id, actual, dir) {
   conditional(record, ctx, step, now);
   const before = balances(records, { run: route.run, id });
   for (const b of before.filter(l => applies(l, route.run, choice))) {
+    need(!b.overflow, 'Unrepresentable amount');
     need(b.cap > 0, 'Zero grant');
     need(b.active < b.concurrent, 'Concurrency limit');
     need(b.callsUsed + b.finishCalls < b.calls, 'Call limit');
@@ -240,6 +324,56 @@ export function reserveAttempt(dir, context, id, actual) {
   });
 }
 
+// An incompatible bill cannot replace the original or clear the
+// balance. Allow for both invoices until independent reconciliation.
+function dispute(record, a, cost, settlement, other) {
+  const first = invoiceStatus(cost, a.settlement.details);
+  if (!other && first.consistent) return;
+  const paid = a.settlement.units;
+  const state = a.dispute ??= { expectedUsd: first.expectedUsd, remaining: 0, alternatives: [] };
+  if (other) {
+    if (state.alternatives.some(item => same(item.details, settlement.details))) return;
+    state.alternatives.push(settlement);
+  }
+  const bills = [first, ...state.alternatives.map(item => invoiceStatus(cost, item.details))];
+  if (bills.some(b => b.unknown)) state.unknown = true;
+  // Each additional independent debit may stand. A later one cannot
+  // consume the part set aside for an earlier contradictory amount.
+  const possible = bills.reduce((n, item) => n + BigInt(item.upper), 0n);
+  const remaining = (possible > BigInt(a.held) ? possible : BigInt(a.held)) - BigInt(paid);
+  if (remaining > BigInt(Number.MAX_SAFE_INTEGER)) {
+    state.remaining = null;
+    state.exactRemaining = String(remaining);
+  } else state.remaining = Number(remaining);
+  record.breach = { attempt: a.id, reason: other ? 'Conflicting settlement' : 'Inconsistent pilot charge',
+    ...(other && { disputed: settlement }), expectedUsd: state.expectedUsd, remaining: state.remaining,
+    ...(state.exactRemaining && { exactRemaining: state.exactRemaining }),
+    ...(paid > a.held && { excess: paid - a.held }), ...(state.unknown && { unknown: true }) };
+}
+
+// The single-model route temporarily saves the reply with the
+// settlement. Check authority here too so an expired recovery cannot
+// silently become a usable answer after a later restart.
+function mayStoreSolo(record, context, step, attempt) {
+  if (record.cancelled || record.paused || breachOf(record)
+    || (attempt.settlement && attempt.settlement.outcome !== 'answered')) return false;
+  try {
+    checkAuthority(record.route, context, step.request.choice, step.execution.channel);
+    return true;
+  } catch {
+    // The independently verified debit still needs to be recorded.
+    return false;
+  }
+}
+
+function duplicateDebit(record, prior, next) {
+  if (same(prior, next)) return true;
+  // Denial of current permission may change disposition on replay.
+  // Never downgrade the original or treat its invoice as a second debit.
+  return controlled(record.route) && next.outcome === 'unusable' && prior.outcome === 'answered'
+    && prior.units === next.units && prior.exposure === next.exposure && same(prior.details, next.details);
+}
+
 // A verified receipt can arrive after cancellation or grant expiry. Accounting
 // never needs a new dispatch grant. The controller supplies the actual charge
 // and evidence, not the method's forecast or the mutable response file.
@@ -254,6 +388,7 @@ export function settleAttempt(dir, context, id, attemptId, receipt) {
       && (receipt.outcome !== 'answered' || receipt.exposure === 'delivered'), 'Invalid settlement');
     const { units: paid, exposure, outcome } = receipt;
     const settlement = { units: paid, exposure, outcome };
+    let blocked = false;
     if (record.route.creative?.rehearsal || record.route.solo?.rehearsal) {
       const { details } = receipt, seat = stepOf(record,id).request.choice.cost.seat;
       need(details && details.provider===seat.provider && details.host===seat.host && details.model===seat.model
@@ -264,24 +399,30 @@ export function settleAttempt(dir, context, id, attemptId, receipt) {
         const accepted = execution.answer?.text ?? receipt.result?.text;
         if (outcome === 'answered') need(typeof accepted === 'string', 'Missing pilot text');
         verifyInvoice(dir, record, details, attempt, paid, outcome === 'answered' ? accepted : undefined);
+        if (record.route.solo && outcome === 'answered'
+          && !mayStoreSolo(record, context, stepOf(record, id), attempt)) {
+          blocked = true;
+          settlement.outcome = 'unusable';
+        }
       }
       settlement.details = structuredClone(details);
     }
     if (receipt.result) {
       need(execution.channel === 'internal' && ['answered', 'unusable'].includes(outcome)
         && typeof receipt.result.text === 'string', 'Invalid delivery');
-      settlement.resultHash = digest(receipt.result);
+      if (!blocked) settlement.resultHash = digest(receipt.result);
     }
     if (attempt.settlement) {
-      if (same(attempt.settlement, settlement)) {
+      if (duplicateDebit(record, attempt.settlement, settlement)) {
         attempt.duplicates = (attempt.duplicates ?? 0) + 1;
-        return 'duplicate';
+        return blocked ? 'halt' : 'duplicate';
       }
-      record.breach = { attempt: attemptId, reason: 'Conflicting settlement', disputed: settlement };
+      if (controlled(record.route)) dispute(record, attempt, stepOf(record,id).request.choice.cost, settlement, true);
+      else record.breach = { attempt: attemptId, reason: 'Conflicting settlement', disputed: settlement };
       return 'conflict';
     }
     attempt.settlement = settlement;
-    if (receipt.result) {
+    if (!blocked && receipt.result) {
       attempt.result = receipt.result;
       attempt.resultHash = settlement.resultHash;
     }
@@ -291,7 +432,8 @@ export function settleAttempt(dir, context, id, attemptId, receipt) {
     if (paid > attempt.held) {
       record.breach = { attempt: attemptId, reason: 'Charge exceeded bound', excess: paid - attempt.held };
     }
-    return record.breach ? 'halt' : 'settled';
+    if (controlled(record.route)) dispute(record, attempt, stepOf(record,id).request.choice.cost, settlement, false);
+    return blocked || record.breach ? 'halt' : 'settled';
   });
 }
 
@@ -324,11 +466,11 @@ export function commitTurn(dir, context, id, attemptId, response, validate) {
 export function routeAccounting(record, quote = routeQuote(record.route, record.steps)) {
   const { currency, unitsPerDollar, maximum, expected, completion, optional, calls } = quote;
   const attempts = record.steps.flatMap(s => s.execution.attempts);
-  const spent = attempts.reduce((n, a) => n + (a.settlement?.units ?? 0), 0);
-  const held = attempts.reduce((n, a) => n + (a.settlement ? 0 : a.held), 0);
-  need(units(spent + held), 'Unrepresentable amount');
+  const totals = attemptTotals(attempts);
+  need(!totals.overflow || breachOf(record), 'Unrepresentable amount');
   return { currency, unitsPerDollar, maximum, expected, completion, optional, calls,
-    attempts: attempts.length, spent, held };
+    ...(quote.handlingSteps && { handlingSteps: quote.handlingSteps, handling: sessionSummary(record) }),
+    attempts: attempts.length, ...totals };
 }
 
 export function grantStatus(dir) {
@@ -343,10 +485,12 @@ export function grantStatus(dir) {
   const limits = balances(records);
   const breach = records.map(breachOf).find(Boolean) ?? null;
   const quote = routeQuote(record.route, record.steps);
-  const { spent, held } = routeAccounting(record, quote);
+  const { spent, held, overflow } = routeAccounting(record, quote);
   return { ...work, complete: work.complete && !breach, ready: breach ? [] : work.ready,
     cancelled: !!record.cancelled, paused: !!record.paused, breach, attempts, limits,
-    spent, held, countedUsd: (spent + held) / UNIT, quote };
+    ...(controlled(record.route) && { account: pilotAccounts(attempts) }),
+    ...(quote.handlingSteps && { handling: sessionSummary(record) }),
+    spent, held, ...(overflow && { overflow }), countedUsd: overflow ? null : (spent + held) / UNIT, quote };
 }
 
 export function pauseGrant(dir, context, pause, reason = null) {

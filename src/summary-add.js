@@ -6,7 +6,8 @@
 // Refused, nothing written: a run with no handling session, a run that has not ended, a run that already has a block, a deliverable that is no longer the one the run wrote, a text that is empty, too long or carries control or hidden characters.
 // Exit 0 recorded, 2 refused (nothing written), 1 recorded in the sidecar but the files could not be updated, 13 the run folder is locked.
 import { hasRoute } from './route-store.js';
-import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, statSync, writeSync, unlinkSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, renameSync, statSync, unlinkSync } from 'node:fs';
+import { writeAndSync } from './atomic-publication.js';
 import { join, resolve } from 'node:path';
 import { held } from './held-roles.js';
 import { hasHandlingSession } from './ending.js';
@@ -32,7 +33,7 @@ export function summaryProblem(text) {
 function writeAtomic(path, text) {
   const tmp = `${path}.tmp-${process.pid}`;
   const fd = openSync(tmp, 'w');
-  try { writeSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
+  try { writeAndSync(fd, text); } finally { closeSync(fd); }
   try { renameSync(tmp, path); } catch (e) { try { unlinkSync(tmp); } catch { /* already gone */ } throw e; }
 }
 

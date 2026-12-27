@@ -17,7 +17,7 @@ import { archiveOnce, linkedCopy, syncDirectory, writeComplete } from './atomic-
 import { originalName } from './submission-record.js';
 import { openSync, closeSync, existsSync, lstatSync, readFileSync, readdirSync, renameSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { SUPERSEDED_DIR, nextSupersededN } from './superseded-n.js';
+import { fileOldStage } from './stage-archive.js';
 import { criterionIndexOf, rowCriterionIndex } from './criteria-ledger.js';
 import { hasDuplicateKeys } from './json-keys.js';
 
@@ -85,6 +85,7 @@ export function tableRowsAcceptance(original, repaired, criteria, flagged) {
   const rowsB = Array.isArray(b.criteria) ? b.criteria : null;
   if (!rowsA || !rowsB || rowsA.length !== rowsB.length) return { ok: false, why: 'the repair must keep the table\'s rows, their number and their order' };
   const bound = rowCriterionIndex(a, list);
+  const restored = rowCriterionIndex(b, list);
   const changed = [];
   for (const [k, ra] of rowsA.entries()) {
     const rb = rowsB[k];
@@ -93,7 +94,7 @@ export function tableRowsAcceptance(original, repaired, criteria, flagged) {
     if (!named.includes(k + 1)) return { ok: false, why: `row ${k + 1}'s criterion text may not change: this pause names only ${named.length === 1 ? `row ${named[0]}` : `rows ${named.join(', ')}`}, where the row's words did not fit the criterion at that position` };
     if (typeof list[k] !== 'string' || rb?.criterion !== list[k]) return { ok: false, why: `row ${k + 1}'s criterion text must be criterion ${k + 1}'s exact text, or left as the judge wrote it` };
     const identifies = criterionIndexOf(ra?.criterion, list);
-    if (identifies !== k || bound.get(ra) !== k) {
+    if (identifies !== k || bound.get(ra) !== k || restored.get(rb) !== k) {
       // A-DRAFT. Leaving the original unchanged is always available.
       return { ok: false, why: `row ${k + 1} names a different requirement. Leave the judge's words unchanged` };
     }
@@ -335,20 +336,19 @@ export function checkTableHistory(runDir, label, promptHash, text) {
  * it); the original text follows it into superseded/ only then. When no record is at the label (a stale stage whose files the cache has already archived), the original stays in originals/, the maintainers' copy.
  * A no-op without a marker. No WARNINGS line, as before (the stale-stage path writes its own).
  */
-export function releaseRepairMarker(runDir, label) {
+export function releaseRepairMarker(runDir, label, options) {
   const file = markerPath(runDir, label);
   if (!existsSync(file)) return false;
   const marker = repairMarkerOf(runDir, label);
-  const records = ['usage.json', 'prompt.json'].filter(ext => existsSync(join(runDir, `${label}.${ext}`)));   // usage record first, text last (the order archiveSuperseded uses)
-  if ((!marker || !marker.accepted) && !existsSync(join(runDir, `${label}.md`)) && records.length) {
-    const n = nextSupersededN(runDir, label);
-    mkdirSync(join(runDir, SUPERSEDED_DIR), { recursive: true });
-    for (const ext of records) renameSync(join(runDir, `${label}.${ext}`), join(runDir, SUPERSEDED_DIR, `${label}.${n}.${ext}`));
-    if (marker && existsSync(join(runDir, marker.repairOf))) renameSync(join(runDir, marker.repairOf), join(runDir, SUPERSEDED_DIR, `${label}.${n}.md`));
-  }
+  const records = ['usage.json', 'prompt.json'].some(ext => existsSync(join(runDir, `${label}.${ext}`)));
   const dir = join(runDir, ORIGINALS_DIR);
   mkdirSync(dir, { recursive: true });
-  renameSync(file, join(dir, `${label}.${pauseNumberOf(marker) ?? nextOriginalN(runDir, label)}.released.json`));
+  const n = pauseNumberOf(marker) ?? nextOriginalN(runDir, label);
+  if ((!marker || !marker.accepted) && !existsSync(join(runDir, `${label}.md`)) && records) {
+    fileOldStage(runDir, label, { ...options, repair: n });
+  } else {
+    archiveOnce(file, join(dir, `${label}.${n}.released.json`));
+  }
   return true;
 }
 

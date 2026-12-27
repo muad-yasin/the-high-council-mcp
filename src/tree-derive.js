@@ -9,7 +9,8 @@
 // in the exact form of their ORIGIN (a string, or { criterion, kind, check, on }); a copy is never re-derived from the parent's local numbering, and the parent's OWN copy must still hash to the origin's `textSha256`
 // and equal its form, or the derivation is refused (`weakened_obligation`). Both existing guards (src/chain.js metaCriteria shape-only, infeasibleCriteria) run on each item with the child chain's flags; an item a guard
 // refuses is left out of criteria.json, carried verbatim in context.md and recorded `guard_refused`, and the child is held (`blocked_criteria_guard`). Nothing is dropped, reworded or summarized.
-import { existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, realpathSync, renameSync, writeSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, realpathSync, renameSync } from 'node:fs';
+import { writeAndSync } from './atomic-publication.js';
 import { join } from 'node:path';
 import { canonicalJson, sha256Of } from './thin-contract.js';
 import { oneLine } from './criteria-lock.js';
@@ -371,7 +372,7 @@ export function writeBundle(rootDir, derived, { rebuild = false } = {}) {
     fsyncDir(base);
   }
   const tmp = mkdtempSync(join(base, '.tmp-'));
-  for (const [file, text] of Object.entries(derived.files)) { const fd = openSync(join(tmp, file), 'wx'); try { writeSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); } }
+  for (const [file, text] of Object.entries(derived.files)) { const fd = openSync(join(tmp, file), 'wx'); try { writeAndSync(fd, text); } finally { closeSync(fd); } }
   fsyncDir(tmp);                                       // the files' directory entries
   renameSync(tmp, final);
   fsyncDir(base);                                      // the rename itself is durable: atomic AND durable (the repo's own rule for what it records)

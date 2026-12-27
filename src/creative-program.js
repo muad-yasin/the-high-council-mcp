@@ -6,7 +6,7 @@ import { lintChain } from './chain-lint.js';
 import { EXCHANGE_ROUNDS, LAYER_ONE_EXCHANGE_ROUNDS } from './layer-debate.js';
 import { isOfflineMockChain, infeasibleCriteria, metaCriteria } from './chain.js';
 import { normaliseCriteria } from './criteria-kinds.js';
-import { criterionConflict, criterionIndexOf } from './criteria-ledger.js';
+import { criterionConflict, criterionIndexOf, hasCriterionMarker } from './criteria-ledger.js';
 import { requireRoute as need, digest } from './route-store.js';
 import { secretShapesIn } from './outbound-scan.js';
 import { planningScope, previewRoute } from './dry-run.js';
@@ -68,7 +68,7 @@ export function checkCore(criteria, config) {
   need(texts.length && texts.length === criteria.length && !metaCriteria(texts, { shapeOnly: true }).length
     && new Set(texts.map(s => s.trim().toLowerCase())).size === texts.length
     && texts.every((text, i) => !/^(?:C|Criterion )\d+(?:$|[ .:)])/i.test(text.trim())
-      && criterionIndexOf(text, texts) === i && !criterionConflict(text, text, i + 1))
+      && !hasCriterionMarker(text) && criterionIndexOf(text, texts) === i && !criterionConflict(text, text, i + 1))
     && !infeasibleCriteria(texts, config).length, 'Unusable criteria');
   return texts;
 }
@@ -215,7 +215,8 @@ export function planCreative(config, brief, spec) {
     const optional = role === 'collaboration';
     const kind = optional ? 'optional' : participant ? 'creative' : lastRead ? 'final-read' : role;
     const cost = spec.price({ id, role, actor, kind, seat: structuredClone(seat) });
-    need(cost?.kind === kind && cost.protected === !optional && cost.attempts === 1 && cost.output === seat.maxTokens
+    need(cost?.kind === kind && cost.protected === !optional && cost.attempts === (pilot && actor === editor ? 0 : 1)
+      && cost.output === seat.maxTokens
       && Number.isSafeInteger(spec.windows[actor]) && cost.input + cost.output <= spec.windows[actor], 'Uncovered work');
     if (pilot) checkPilotSeat(seat, cost);
     else if (fabricated) checkFixture(seat,cost);

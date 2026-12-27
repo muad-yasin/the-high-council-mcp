@@ -12,7 +12,7 @@ import { acquireRunLock, RunLockedError } from './run-lock.js';
 import { join, basename } from 'node:path';
 import { answerShapeKindOf } from './stage-contract.js';
 import { validateDeliverable } from './partial-deliverable.js';
-import { writeClaim, readClaimFor } from './peer-claim.js';
+import { readClaimFor } from './peer-claim.js';
 import { words } from './ui/parse.js';
 import { secretShapesIn } from './outbound-scan.js';
 import { excerptChannelOn, sessionReadsProblems, excerptAnswersOn, excerptAnswersProblems } from './excerpt-channel.js';
@@ -59,7 +59,8 @@ export function stageBundleRefusal(taskText, bundle) {
  * @param {{ claimedBy?: string, chainConfig?: object, declaredAnswer?: object, workDir?: string }} opts - workDir: the SERVER's own working folder (src/mcp/server.js passes it): run.json is run-folder data, so its `cwd` is read for the size check below only when it is this folder (the resume is refused over MCP otherwise), and a run that names another folder is not read; absent = a library caller that trusts the run folder. declaredAnswer: the answerer's own declaration (built in src/mcp/server.js from the MCP handshake and the answered_model argument), stored in the usage record as `answered_by`; never checked
  * @returns {{ warnings: Array<object>, writtenFile: string, isDuplicate: boolean }}
  */
-export function submitStageAnswer(dir, stage, content, { claimedBy, chainConfig, declaredAnswer = null, sessionReads, excerptAnswers, excerptSwitch, workDir, stageContext } = {}) {
+export function submitStageAnswer(dir, stage, content, options = {}) {
+  const { stageContext } = options;
   const managed = hasRoute(dir);
   if (managed || stageContext) requireRoute(managed && stageContext, 'Requires a pinned stage');
   // 3 Nov 2026 (the review of the money unit): a stage that waits for a REPAIR (src/near-json.js: `<stage>.repair.json` at the top level) is not an external stage waiting for an answer. Its seat already replied and was paid;
@@ -70,6 +71,14 @@ export function submitStageAnswer(dir, stage, content, { claimedBy, chainConfig,
   // formats (it runs on prompts that carry model output), so a Bearer header, a URL password or `NAME=secret` in an answer passed. An answer is INPUT: it gets the full input scan, here, BEFORE anything is written or claimed. No override over MCP. Names stage, formats and lines, never the value.
   const found = secretShapesIn(content, { exemptReservedHosts: true });
   if (found.length) throw new Error(`the answer for "${stage}" was not written: it holds ${credentialSentence(found)}. Take them out of the answer, then submit it again.`);
+  // An invoking-session handoff has no provider receipt, declaration
+  // or excerpt channel. The pinned assignment is checked under lock.
+  if (managed && stageContext.sessionPin !== undefined) {
+    requireRoute(Object.hasOwn(options, 'stageContext') && Reflect.ownKeys(options).length === 1,
+      'Only the invoking session may answer');
+    return submitManaged(dir, stageContext, stage, { text: content });
+  }
+  const { claimedBy, chainConfig, declaredAnswer = null, sessionReads, excerptAnswers, excerptSwitch, workDir } = options;
   // 0.8.4 D38 (C&C, 09 Nov 2026, Q-a = A; WORDING D38-w2, w3, A-DRAFT): `session_reads` is the files the session read to write this answer. While the channel's words are not recorded the WHOLE answer is refused (never a partial record);
   // a bad shape, or a key-shaped string in a path or a why (an answer is INPUT: the scan above applies to them too; the path reaches a seat's prompt in the block heading), is refused the same way. Checked before anything is written or claimed. The reads are only STORED on the usage record here; the command that cuts, scans and records them when the run resumes is NOT BUILT at this commit.
   if (sessionReads !== undefined) {
@@ -138,16 +147,18 @@ export function submitStageAnswer(dir, stage, content, { claimedBy, chainConfig,
     }
   }
   const record = { provider: 'external', model: SESSION_MODEL, ...(declaredAnswer ? { answered_by: declaredAnswer } : {}), usage: { input: 0, output: words(content) }, usd: 0, ms: 0, ...(sessionReads?.length ? { session_reads: sessionReads.map(r => ({ path: r.path, lines: r.lines ?? null, why: r.why })) } : {}), ...(excerptAnswers?.length ? { excerpt_answers: excerptAnswers.map(a => (a.decline !== undefined ? { request: a.request, decline: a.decline } : { request: a.request, path: a.path ?? null, lines: a.lines ?? null })) } : {}) };
-  if (managed) {
-    const outcome = receiveStage(dir, stageContext, stage, { submission: { text: content, usage: record, claimedBy } });
-    return { outcome, isDuplicate: outcome === 'duplicate' || outcome === 'quarantined', warnings: [] };
-  }
+  if (managed) return submitManaged(dir, stageContext, stage, { text: content, usage: record, claimedBy });
   // Serialize the decision and both writes with other submissions,
   // repairs and CLI resumes. Wait only for a short competing writer.
   const unlock = submissionLock(dir);
   try {
     return saveSubmission(dir, stage, content, record, claimedBy, chainConfig, unlock);
   } finally { unlock(); }
+}
+
+function submitManaged(dir, context, stage, submission) {
+  const outcome = receiveStage(dir, context, stage, { submission });
+  return { outcome, isDuplicate: outcome === 'duplicate' || outcome === 'quarantined', warnings: [] };
 }
 
 export function submissionLock(dir) {
@@ -194,9 +205,8 @@ function saveSubmission(dir, stage, content, record, claimedBy, chainConfig, lea
   if (claimedBy && existingClaim && existingClaim.claimed_by !== claimedBy) {
     warnings.push({ type: 'claim_mismatch', stage, claimed_by: claimedBy, claim_holder: existingClaim.claimed_by });
   }
-  const support = (isDuplicate || claimedBy) && checkPublication(dir);
+  const support = isDuplicate && checkPublication(dir);
   if (support) throw new Error(support);
-  if (claimedBy && !isDuplicate && !retry) writeClaim(dir, stage, claimedBy);
 
   // (2) stage_validation_failed: reuse v2's own required-sections machinery
   // (stage-contract.js/partial-deliverable.js), not a new validator.

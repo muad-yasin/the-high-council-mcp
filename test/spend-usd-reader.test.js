@@ -60,7 +60,7 @@ test('SUR-3 a negative figure does not lower the total; null, "abc", NaN-as-null
   assert.deepEqual(runSpendOf(dir), { usd: 0, unknownFigures: 1, unknownFiles: ['a.usage.json'] });
 });
 
-test('SUR-4 a finished run: a report.json total that is a string or negative is not trusted for the figure (the stage files give a floor, unknown = 1); a good total is exactly as before', () => {
+test('SUR-4 a finished run: a report.json total that is a string or negative is not trusted for the figure (the stage files give a floor, unknown = 1); a good total must cover unlinked receipts', () => {
   for (const total of ['5', -1]) {
     const { dir } = runsWith({ 'report.json': { totals: { usd: total }, chain: 'c' }, 'a.usage.json': usage(0.25) });
     const r = runSpendOf(dir);
@@ -68,7 +68,11 @@ test('SUR-4 a finished run: a report.json total that is a string or negative is 
     assert.equal(r.unknownFigures, 1);
   }
   const { dir } = runsWith({ 'report.json': { totals: { usd: 3.5 }, chain: 'c' }, 'a.usage.json': usage(99) });
-  assert.deepEqual(runSpendOf(dir), { usd: 3.5, unknownFigures: 0, unknownFiles: [] });
+  // CHANGED ACCEPTED TEST. The older reader trusted the smaller total,
+  // even without a stage list or a way to resolve the discrepancy.
+  assert.deepEqual(runSpendOf(dir), { usd: 99, unknownFigures: 1, unknownFiles: ['report.json'] });
+  const covered = runsWith({ 'report.json': { totals: { usd: 3.5 }, chain: 'c' }, 'a.usage.json': usage(0.25) });
+  assert.deepEqual(runSpendOf(covered.dir), { usd: 3.5, unknownFigures: 0, unknownFiles: [] });
   const h = runsWith({ 'report.json': { totals: { usd: 3.5 }, chain: 'c' }, 'handoff-from-run.usage.json': usage('x') });
   assert.deepEqual(runSpendOf(h.dir), { usd: 3.5, unknownFigures: 1, unknownFiles: ['handoff-from-run.usage.json'] });
 });

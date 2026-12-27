@@ -9,9 +9,17 @@ import { receiveStage, assignedStep } from './stage-receipt.js';
 import { renderPausedStage } from './stage-instructions.js';
 import { submitStageAnswer } from './stage-submission.js';
 import { repairReply } from './repair-reply.js';
+import { pilotClient } from './pilot-client.js';
 
 const local = new AsyncLocalStorage();
 export const currentStageSession = () => local.getStore();
+
+// Opt in only through a verified private operator context. No string
+// switch, stored ticket, MCP option or environment variable enables this.
+export async function withInvokingStage(entry, job) {
+  const client = pilotClient(entry);
+  return local.run(client,job);
+}
 
 export function withCandidateStage(path, job) {
   const dir = resolve(path);

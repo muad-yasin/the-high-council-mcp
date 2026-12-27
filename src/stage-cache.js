@@ -15,8 +15,9 @@ import { receiptCache } from './stage-receipt.js';
 import { isDeepStrictEqual as same } from 'node:util';
 import { digest, readRoute, requireRoute } from './route-store.js';
 import { promptSha256Of } from './cache-integrity.js';
-import { submissionProblem } from './run-files.js';
-import { keptLineOf, keptRouteLineOf, textHashOf } from './stale-guard.js';   // 0.8.4 T14
+import { readRunJson, submissionProblem } from './run-files.js';
+import { archiveRefusal } from './refusal-archive.js';
+import { keptLineOf, keptRouteLineOf, textHashOf, wordingChanged, routeChanged } from './stale-guard.js';   // 0.8.4 T14
 import { billedFieldsOf, discardedFieldOf } from './billed-facts.js';
 import { foldProviderReportedInto } from './provider-reported.js';
 import { foldCountedInto } from './counted-spend.js';
@@ -25,7 +26,7 @@ import { join } from 'node:path';
 import { countSavedStage } from './chain.js';
 import { endpointNameOf } from './providers.js';
 import { foldUnreplayedInto } from './unreplayed.js';
-import { archiveSuperseded, supersededSpendOf, supersededStagesOf, SUPERSEDED_DIR } from './superseded.js';
+import { archiveSuperseded, supersededSpendOf, supersededStagesOf } from './superseded.js';
 import { acceptRepair, acceptedRepairOf, acceptanceFor, checkTableHistory, finishMove, originalOf, releaseRepairMarker, repairMarkerOf, setAsideOriginal } from './near-json.js';
 import { personaUsageFields } from './persona-record.js';
 import { basisField } from './counted-bases.js';
@@ -45,16 +46,18 @@ export function checkProposalReplay(step, packet, frame, fingerprint) {
     && decision.packet.frame === digest(frame), 'Changed replay');
 }
 
-export function makeStageCache({ dir, fingerprint, unverified = [], wording = null, resume, recoveredStages }) {
+export function makeStageCache({ dir, lease, fingerprint, unverified = [], wording = null, resume, recoveredStages }) {
+  const examined = new Map();
   const receipts = receiptCache(dir, fingerprint, resume);
   return {
     ...(receipts.beforeSend && { beforeSend: receipts.beforeSend }),
     get: (label, promptHash = null) => {
+      examined.delete(label);
       const sealed = receipts.get(label, promptHash);
       if (sealed !== undefined) return sealed;
       const t = join(dir, `${label}.md`);
       const issue = submissionProblem(dir, label);
-      if (issue) throw new Error(issue);
+      if (issue) throw Object.assign(new Error(issue), { controlFlow: true });
       const marker = repairMarkerOf(dir, label);
       if (marker?.accepted) acceptRepair(dir, label, marker);   // an acceptance cut short by a crash (marker rewritten as accepted, not yet moved): finished here
       else if (marker) finishMove(dir, label, marker);   // a pause cut short by a crash (marker written, reply still in place): finished here, never a call
@@ -71,7 +74,7 @@ export function makeStageCache({ dir, fingerprint, unverified = [], wording = nu
           let orphanUsd = 0, record;
           let orphanCap;   // unit 4c1 (DUALCAP): the cap the orphan's record names, so the resume counts it in that cap (undefined: the run total only)
           try { const o = JSON.parse(readFileSync(join(dir, `${label}.usage.json`), 'utf8')); record = o; orphanUsd = Number(o.usd); if (typeof o.capName === 'string' && o.capName) orphanCap = o.capName; } catch { /* unreadable: kept anyway, counted as 0 here (the file itself is what the spend readers judge) */ }
-          try { n = archiveSuperseded(dir, label); } catch (err) {
+          try { n = archiveSuperseded(dir, label, { lease, fingerprint }); } catch (err) {
             throw Object.assign(new Error(`${join(dir, `${label}.usage.json`)} holds a payment whose text never landed, and it could not be set aside (${err?.code || err?.message}); stage "${label}" was not run again, so that payment cannot be lost. Fix the folder and resume again.`), { controlFlow: true });
           }
           // Count it here if the sitting did not already restore this exact payment.
@@ -92,12 +95,22 @@ export function makeStageCache({ dir, fingerprint, unverified = [], wording = nu
         }
       }
       const staleInputs = !!u.inputsFingerprint && u.inputsFingerprint !== fingerprint;
-      if (recoveredStages?.has(label) && (staleInputs || (promptHash && u.promptHash !== promptHash))) {
-        throw new Error(`The recovered answer for ${label} was for a different request. Keep the original and check the run inputs.`);
+      // Only the ordinary wording ledger can keep a different prompt
+      // after an update. Let it check the upstream answers and record
+      // the original stamp. Its discard path is guarded below.
+      if (recoveredStages?.has(label)) {
+        const now = wording?.now?.();
+        const changed = promptHash && u.promptHash !== promptHash;
+        if (staleInputs || (changed && !wordingChanged(u.writtenBy, now) && !routeChanged(u.writtenBy, now))) {
+          throw Object.assign(new Error(`The recovered answer for ${label} was for a different request. Keep the original and check the run inputs.`),
+            { controlFlow: true });
+        }
       }
       const text = readFileSync(t, 'utf8');
       const changed = submissionProblem(dir, label, { text, usage: u });
-      if (changed) throw new Error(changed);
+      if (changed) throw Object.assign(new Error(changed), { controlFlow: true });
+      if (recoveredStages?.has(label) && u.provider === 'external' && u.submissionVersion === 2
+          && (!promptHash || u.promptHash === promptHash)) examined.set(label, u.submissionSha256);
       if (repair) {
         // The answer to a repair request: taken only if it reads word for word like the original (JSON punctuation and white space left out). Otherwise it is kept in originals/ (numbered, nothing deleted), the request stays, and the reason is written into the marker for the next NEEDS file.
         const original = originalOf(dir, repair);
@@ -130,7 +143,7 @@ export function makeStageCache({ dir, fingerprint, unverified = [], wording = nu
       try { const u = JSON.parse(readFileSync(join(dir, `${label}.usage.json`), 'utf8')); if (u && typeof u === 'object' && !Array.isArray(u)) paid = u; } catch { /* no record or unreadable: null, and invoke counts one attempt's worst case */ }
       // Read before moving the original to the archive so that a
       // changed prompt cannot lose the payment or charge it again.
-      if (promptHash && m.promptHash && promptHash !== m.promptHash) { releaseRepairMarker(dir, label); return { released: true, paid }; }
+      if (promptHash && m.promptHash && promptHash !== m.promptHash) { releaseRepairMarker(dir, label, { lease, fingerprint }); return { released: true, paid }; }
       return { original: originalOf(dir, m) ?? '', refusal: m.refusal, kind: m.kind, paid, ...(m.criteria ? { criteria: m.criteria, rows: m.rows ?? [] } : {}), ...(m.kind === 'id_slip' ? { slips: m.slips ?? [], shown: m.shown ?? [] } : {}) };
     },
     // 3 Nov 2026: whether this stage was repaired (or declined) for the prompt asked now, from the accepted marker in originals/. A repaired stage is read as it is and never pauses a second time (the pause triggers ask this;
@@ -171,10 +184,20 @@ export function makeStageCache({ dir, fingerprint, unverified = [], wording = nu
     },
     invalidate: (label, why, kind = 'cache_stale', data = null) => {   // 0.8.4 S4: `kind` is the class word of the WARNINGS.md line (a refused build-check answer is not a stale prompt). 0.8.4 S18: `data` (a refused build-check answer's row) is written beside the set-aside files as superseded/<label>.<n>.refusal.json, so the record is derived from the run folder (a refusal ends in a pause: no report is written)
       requireRoute(!receipts.holds(label), 'Cannot replace pinned answer');
-      if (recoveredStages?.has(label)) throw new Error(`Cannot replace the recovered answer for ${label}. Check the saved request and inputs.`);
-      const n = archiveSuperseded(dir, label);
-      if (data && n !== null) { try { writeFileSync(join(dir, SUPERSEDED_DIR, `${label}.${n}.refusal.json`), JSON.stringify(data)); } catch (err) { /* FAIL OPEN on purpose: the row is a record, not a gate (an unwritable folder must never turn a refusal into an accepted answer or stop the run); the loss is visible, because the WARNINGS.md line of the refusal below stays and one more line says that its row was not written, so a row count that disagrees with WARNINGS.md can be seen */ try { appendFileSync(join(dir, 'WARNINGS.md'), `- refusal_row_lost: stage "${label}" - the row of the refusal could not be written (${String(err?.message || err).slice(0, 120)})\n`); } catch { /* the folder is unwritable */ } } }
-      releaseRepairMarker(dir, label);   // a stale repaired stage ends its repair pause too (otherwise the stage would pause again against a stale original)
+      const refused = kind === 'build_check_refused' || kind === 'retag_pick_refused';
+      if (recoveredStages?.has(label)) {
+        // A direct handler question may have an unusable answer to the
+        // correct request. Archive that exact submission on an explicit
+        // refusal. A stale prompt or paid repair may never take this path.
+        const expected = examined.get(label);
+        const usage = refused && expected && readRunJson(dir, label + '.usage.json');
+        if (!usage || usage.submissionSha256 !== expected || submissionProblem(dir, label)) {
+          throw Object.assign(new Error(`Cannot replace the recovered answer for ${label}. Check the saved request and inputs.`), { controlFlow: true });
+        }
+        examined.delete(label);
+      }
+      const n = refused ? archiveRefusal(dir, lease, label, data) : archiveSuperseded(dir, label, { lease, fingerprint });
+      releaseRepairMarker(dir, label, { lease, fingerprint });   // a stale repaired stage ends its repair pause too (otherwise the stage would pause again against a stale original)
       appendFileSync(join(dir, 'WARNINGS.md'), `- ${kind}: stage "${label}" invalidated - ${why}; the old files are kept as ${SUPERSEDED_HINT(label, n)}\n`);
     },
   };

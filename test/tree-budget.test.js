@@ -92,7 +92,11 @@ test('a recorded settlement whose usd differs from its usage file\'s blocks (C10
   writeFileSync(join(c.dir, 'build.usage.json'), JSON.stringify({ provider: 'openrouter', usage: {}, usd: 0.7, reservationId: 'r1' }));      // the file says 0.70, the settlement 0.60
   const g = gateTree(c.t.rootDir);
   assert.equal(g.ok, false);
-  assert.deepEqual(codes(g), ['settlement_without_evidence']);
+  // A contradictory receipt is unresolved even if the person accepts
+  // the keyed settlement. A missing file alone remains a separate case.
+  assert.deepEqual(codes(g), ['usage_unreadable', 'settlement_without_evidence']);
+  assert.deepEqual(g.problems[0].keys, []);
+  assert.deepEqual(g.problems[1].keys, [c.key]);
   const r = g.reservations[0];
   assert.deepEqual([r.row, r.settledAccepted], [5, false]);
   assert.equal(cents(r.addedUsd), 0.3, 'worst case 1.00 minus what the usage file already counts (0.70)');
