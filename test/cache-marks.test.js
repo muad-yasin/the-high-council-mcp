@@ -493,7 +493,9 @@ test('THE DRAFT BOUNDARY IN THE EXCHANGE (criteria_kinds is OFF in this chain, s
 const END_OFF = [['ldebate-end-L1-a', 7, 359597, 14000], ['lreply-end-L1-a', 7, 358358, 14000], ['ldebate-end-L1-b', 7, 359597, 14000], ['lreply-end-L1-b', 7, 358358, 14000]];
 const END_ON = [['ldebate-end-L1-a', 1, 51371, 2000], ['ldebate-end-L1-a-x2', 1, 51371, 2000], ['ldebate-end-L1-a-x3', 5, 256855, 10000], ['lreply-end-L1-a', 1, 51194, 2000], ['lreply-end-L1-a-x2', 1, 51194, 2000], ['lreply-end-L1-a-x3', 5, 255970, 10000],
   ['ldebate-end-L1-b', 1, 51371, 2000], ['ldebate-end-L1-b-x2', 1, 51371, 2000], ['ldebate-end-L1-b-x3', 5, 256855, 10000], ['lreply-end-L1-b', 1, 51194, 2000], ['lreply-end-L1-b-x2', 1, 51194, 2000], ['lreply-end-L1-b-x3', 5, 255970, 10000]];
-test('THE UNRECORDED STATE IS UNCHANGED: with the order\'s words not recorded and an explicit lifetime, the expected figure is the switch-off figure and the maximum differs only by ruling B\'s exchange rows and the ending exchange\'s split rows', () => {
+const withNumberedPosts = rows => rows.map(([label, times, input, output]) =>
+  [label, times, input + (label.startsWith('ldebate-') ? 11 * times : 0), output]);
+test('with unrecorded cache order, the expected rows stay unchanged and every numbered ending post adds 11 input units per call', () => {
   Held.setHeldForTest(UNRECORDED);
   const critics = [an('a', 1), an('b', 1), an('c', 2), an('d', 3)];
   for (const ttl of ['5m', '1h']) {
@@ -504,9 +506,9 @@ test('THE UNRECORDED STATE IS UNCHANGED: with the order\'s words not recorded an
     const notExchange = r => !/^(ldebate|lreply)-(end-)?L1-/.test(r.label);
     assert.deepEqual(onMax.filter(notExchange), offMax.filter(notExchange), `${ttl}: every row outside layer 1's exchange and the ending exchange is the switch-off row`);
     const endRows = rows => rows.filter(r => /^(ldebate|lreply)-end-L1-/.test(r.label)).map(r => [r.label, r.times ?? 1, r.input, r.output]);
-    assert.deepEqual(endRows(offMax), END_OFF, `${ttl}: the ending exchange's switch-off rows: 7 calls each`);
-    assert.deepEqual(endRows(onMax), END_ON, `${ttl}: the ending exchange's cache-on rows: the base call, the write call and the five reads`);
-    for (const [label, times, input, output] of END_OFF) {
+    assert.deepEqual(endRows(offMax), withNumberedPosts(END_OFF), `${ttl}: the ending exchange's switch-off rows: 7 calls each`);
+    assert.deepEqual(endRows(onMax), withNumberedPosts(END_ON), `${ttl}: the ending exchange's cache-on rows: the base call, the write call and the five reads`);
+    for (const [label, times, input, output] of withNumberedPosts(END_OFF)) {
       const parts = endRows(onMax).filter(([l]) => l === label || l.startsWith(`${label}-x`));
       assert.deepEqual([parts.reduce((t, p) => t + p[1], 0), parts.reduce((t, p) => t + p[2], 0), parts.reduce((t, p) => t + p[3], 0)], [times, input, output], `${ttl}: ${label}: the cache-on rows count the calls, the input and the output of the switch-off row (only the dollars differ)`);
     }

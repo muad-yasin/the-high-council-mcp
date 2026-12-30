@@ -10,12 +10,37 @@ import { unrecordedFigures } from './helpers/cache-unrecorded-figures.js';
 // The fixture also rests on the price table (src/price-table.js): a price refresh moves it and means a re-capture on the parent, like the switch-off pin.
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-// CHANGED ACCEPTED (0.8.4 ladder unit, the exchange and cache rulings, 10 Nov 2026; FINDING, not on the owed list). OLD: the fixture was the parent f039a88a's own output. NEW: the fixture is re-captured on the ladder tree (test/helpers/cache-unrecorded-recapture.mjs): the layer-1 exchange moved from 7 to 3 rounds, the solo ask added its rows and a 1-hour marker now needs a 4-round budget, so the parent's figures are no longer the reference; the pin still fails when anything in the unrecorded state prices differently from the figures of this tree.
-test('UNRECORDED-STATE PIN: the dry run with the order\'s words not recorded keeps the original synthetic figures and the December tier totals (synthetic chains row for row, every shipped chain in total), both figures, 5m and 1h', () => {
+// The ladder fixture fixes the original unrecorded cache layout. The
+// December price changes and numbered instructions have separate tables.
+// Keep each step exact so an unrelated change still fails this comparison.
+test('the unrecorded cache layout preserves the earlier rows and prices only the added numbered instructions', () => {
   const fixture = JSON.parse(readFileSync(new URL('./fixtures/cache-unrecorded-f039a88a.json', import.meta.url), 'utf8'));
   const now = JSON.parse(JSON.stringify(unrecordedFigures(root, fixture.configs)));   // the parent's own chain files: a change of chains/ (another unit's) is not drift in the cost code
   assert.deepEqual(Object.keys(now.synthetic), Object.keys(fixture.synthetic));
-  for (const key of Object.keys(fixture.synthetic)) assert.deepEqual(now.synthetic[key], fixture.synthetic[key], `synthetic ${key}`);
+  // Longer numbered instructions add 44 characters to a discussion post
+  // and 222 to a review. These synthetic reviews all have the same rounding
+  // and the most expensive review also prices all three network resumes.
+  const review = JSON.parse(readFileSync(new URL('./fixtures/cache-unrecorded-review.json', import.meta.url), 'utf8'));
+  const charges = new Map(review.synthetic);
+  const used = new Set();
+  const counts = { panel: 0, ldebate: 0, final: 0, network: 0 };
+  assert.equal(charges.size, 39);
+  assert.equal(review.synthetic.length, charges.size);
+  for (const [key, rows] of Object.entries(fixture.synthetic)) {
+    const expected = rows.map(row => {
+      const kind = row.label.split('-')[0];
+      if (!Object.hasOwn(counts, kind)) return row;
+      counts[kind]++;
+      const extra = (kind === 'ldebate' ? 11 : 55) * (row.times ?? 1);
+      const usd = charges.get(row.usd);
+      assert.ok(usd > row.usd && Number.isFinite(usd), row.label);
+      used.add(row.usd);
+      return { ...row, input: row.input + extra, usd };
+    });
+    assert.deepEqual(now.synthetic[key], expected, `synthetic ${key}`);
+  }
+  assert.equal(used.size, charges.size);
+  assert.deepEqual(counts, { panel: 192, ldebate: 78, final: 18, network: 9 });
   assert.deepEqual(Object.keys(now.shipped), Object.keys(fixture.shipped), 'the same shipped chains are priced');
   // CHANGED ACCEPTED. Keep the original synthetic rows and chain configs.
   // The December prices and per-call tiers move the exact sums. In six
@@ -34,5 +59,18 @@ test('UNRECORDED-STATE PIN: the dry run with the order\'s words not recorded kee
       row.output += move.output;
     }
   }
-  for (const key of Object.keys(fixture.shipped)) assert.deepEqual(now.shipped[key], fixture.shipped[key], `shipped ${key}`);
+  // Apply the numbered review differences to the checked December totals.
+  // Entries give extra input, previous USD and new USD. The output sizes,
+  // row counts, original price changes and every other field stay pinned.
+  assert.equal(Object.keys(review.shipped).length, 96);
+  assert.deepEqual(Object.keys(review.shipped).sort(), Object.keys(fixture.shipped).sort());
+  let higher = 0;
+  for (const [key, row] of Object.entries(fixture.shipped)) {
+    const [extra, before, usd] = review.shipped[key];
+    assert.equal(row.usd, before, key);
+    assert.ok(Number.isSafeInteger(extra) && extra > 0 && usd >= before && Number.isFinite(usd), key);
+    if (usd > before) higher++;
+    assert.deepEqual(now.shipped[key], { ...row, input: row.input + extra, usd }, `shipped ${key}`);
+  }
+  assert.equal(higher, 58);
 });

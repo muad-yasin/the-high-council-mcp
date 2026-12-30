@@ -180,11 +180,26 @@ test('layers: estimateChainRows differs with and without layers by the SYSTEM te
     // EST-1's ground-truth form (test/estimate-system-text.test.js): the priced system text of a label is AT LEAST the system text really sent (job 103 printed the priced text of panel-1-l1 at 2117 tokens against 1529 sent: the estimator prices more than the call's system field carries), so the floor is asserted here and the DELTA below.
     for (const label of ['panel-1-l1', 'revise-1']) { assert.ok(seen.has(label), `${shape}: ${label} was sent`); assert.ok(sysOf(cfg, label) >= estimateTokens(seen.get(label)), `${shape}: the priced (longest-variant) system text of ${label} is at least the text SENT: a floor, a pin with its limit (the estimator prices the longest variant; for panel-1-l1 the sent text is none of the variants)`); }
   }
-  // the pin of this row: what the layers ADD is the same in the estimate and in the calls: the difference of the two shapes' priced system texts equals the difference of the system texts really SENT, for the first panel call and the first revise
+  // Compare the unrounded differences first. The estimator rounds each
+  // text separately, so a change of 1,877 characters can add 469 or 470.
   for (const label of ['panel-1-l1', 'revise-1']) {
-    const sentDelta = estimateTokens(spied.layered.seen.get(label)) - estimateTokens(spied.flat.seen.get(label)); const pricedDelta = sysOf(spied.layered.cfg, label) - sysOf(spied.flat.cfg, label);
-    assert.ok(sentDelta > 0, `${label}: the layered run sends the longer system text`);
-    assert.equal(pricedDelta, sentDelta, `${label}: the layers add the same tokens in the estimate (${pricedDelta}) and in the call SENT (${sentDelta})`);
+    const sizes = ({ cfg, seen }) => {
+      const priced = Math.max(...systemTextsFor(label, cfg, seatOf(cfg, label)).map(t => t.length));
+      const sent = seen.get(label).length;
+      assert.equal(sysOf(cfg, label), Math.ceil(priced / 4));
+      assert.equal(estimateTokens(seen.get(label)), Math.ceil(sent / 4));
+      return [priced, sent];
+    };
+    const [maxL, sentL] = sizes(spied.layered);
+    const [maxF, sentF] = sizes(spied.flat);
+    assert.ok(sentL > sentF, `${label}: the layered run sends the longer system text`);
+    assert.equal(maxL - maxF, sentL - sentF, label);
+    const sentDelta = estimateTokens(spied.layered.seen.get(label)) - estimateTokens(spied.flat.seen.get(label));
+    const pricedDelta = sysOf(spied.layered.cfg, label) - sysOf(spied.flat.cfg, label);
+    if (label === 'panel-1-l1') {
+      assert.deepEqual([maxL, maxF, sentL, sentF], [8688, 6811, 6337, 4460]);
+      assert.deepEqual([pricedDelta, sentDelta], [469, 470]);
+    } else assert.equal(pricedDelta, sentDelta, label);
   }
 });
 

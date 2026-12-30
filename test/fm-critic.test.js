@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { runChain, setCache, setBudget, setPromptSpy, criticPromptFor } from '../src/chain.js';
 import { settingsOf } from '../src/stage-system.js';
 import { setHeldForTest } from '../src/held-roles.js';
+import { withCriterionWords } from '../src/prompts/criterion-ids.js';
 import { QUOTE_RULE_CRITIC, criticOnlySourceSentence as recordedCriticOnlySourceSentence } from '../src/roles.js';
 // CHANGED ACCEPTED TEST (0.8.4 apply, job 12 row FC-2 CHANGED; second change): OLD (the first apply edit): the first-mode critic's system text carries QUOTE_RULE_CRITIC with the two sentences criticQuoteCopiedPhrase / criticQuoteNeverSentence swapped in. NEW: it carries QUOTE_RULE_CRITIC with its "only source" sentence ('That fenced text is the ONLY thing you know about the repository.') replaced by the RECORDED criticOnlySourceSentence (src/roles.js), and nothing else swapped. WHY: error line 'critique-1' (assert.ok(c.system.includes(QUOTE_RULE_CRITIC_RECORDED), c.label), test line 108). criticPromptFor (src/stage-system.js:76) always runs withExcerptClause on a fenced run (ONLY_SOURCE.critic, stage-system.js:282-284, the recorded sentence replaces the QUOTE_RULE_CRITIC sentence), but withExcerptQuoteWords (the copied/never swaps, stage-system.js:302-319) runs only with mayShow, i.e. excerptsMayBeShownFor (src/excerpt-channel.js:17): an external seat or a questions block that waits; chains/mock.json has neither, so the two quote phrases are NOT swapped here.
 const QUOTE_RULE_CRITIC_RECORDED = QUOTE_RULE_CRITIC.replace(/That fenced text is the ONLY thing you\s+know about the repository\./, () => recordedCriticOnlySourceSentence());
@@ -112,14 +113,19 @@ test('FC-2 CHANGED: the first-mode critic over a fenced task is told the quote r
   for (const c of askedUnfenced) assert.ok(!c.system.includes(QUOTE_RULE_CRITIC) && !c.system.includes(QUOTE_RULE_CRITIC_RECORDED), c.label);
 });
 
-// FC-3 NAMED PIN (unfenced bytes must not move): over an unfenced task and a chain with no freedoms, the first-mode critic's system prompt is byte-identical to criticPromptFor with no options at all.
-test('FC-3 NAMED PIN: unfenced and without freedoms, the first-mode critic prompt is the same bytes as before this unit (criticPromptFor with no options)', async () => {
+// FC-3 compares fresh reviews with the exact prompt used by older runs.
+test('FC-3 keeps the exact unfenced first-mode prompt for a pending review and only adds numbered instructions on a fresh one', async () => {
   const config = firstMode();
-  const { calls } = await run(config, UNFENCED);
-  const asked = calls.filter(c => /^critique-\d+$/.test(c.label));
-  assert.ok(asked.length >= 1);
-  const want = criticPromptFor(critic, settingsOf(config).open, undefined, config);
-  for (const c of asked) assert.equal(c.system, want, c.label);
+  const legacy = criticPromptFor(critic, settingsOf(config).open, undefined, config);
+  const numbered = withCriterionWords(legacy, 'panel');
+  assert.equal(numbered.length - legacy.length, 222);
+  for (const pending of [false, true]) {
+    setCache(pending ? { legacyReview: true, get: () => null } : null);
+    const { calls } = await run(config, UNFENCED);
+    const asked = calls.filter(c => /^critique-\d+$/.test(c.label));
+    assert.ok(asked.length >= 1);
+    for (const c of asked) assert.equal(c.system, pending ? legacy : numbered, c.label);
+  }
 });
 
 // FC-4 the quote check, as the panel's (test/quote-check-chain.test.js is the model): a verdict injected for critique-1.

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runIdToDate, spendReport } from '../src/spend.js';
+import { runIdToDate, spendReport, usageSpendOf } from '../src/spend.js';
 
 test('metrics #3: runIdToDate accepts only a whole run id, so a renamed copy is not counted twice', () => {
   assert.ok(runIdToDate('2026-09-23T10-06-06-899Z') instanceof Date);
@@ -52,13 +52,25 @@ test('money #1: a capped rematch records what its in-flight panel siblings spent
   const id = readdirSync(join(dir, 'runs'))[0];
   const stages = JSON.parse(readFileSync(join(dir, 'runs', id, 'report.json'), 'utf8')).stages;
   const cost = l => stages.find(s => s.label === l).usd;
-  // 1.7 lets criteria, build and one parallel critic through, then stops the second. It sits well inside the range that holds that shape (a critic's worst case is
-  // about $1.0 to $1.2, so the first fits at 0.124 + that and the second never fits beside it): 1.3 did until the recorded judge wording of 7 Oct 2026 made the prompt longer.
-  const r = cliRun(dir, ['--rematch', join('runs', id), '--rematch-seed', '7', '--max-usd', '1.7']);
-  assert.equal(r.status, 4, r.stderr);
-  const marker = JSON.parse(readFileSync(join(dir, 'runs', `${id}.rematch-7`, 'STOPPED-budget.json'), 'utf8'));
-  const paid = cost('criteria') + cost('build') + cost('panel-1-a');
-  assert.ok(Math.abs(marker.spentUsd - paid) < 1e-9, `marker says ${marker.spentUsd}, the sitting paid ${paid}`);
+  // The added instructions now prevent the first review at the old
+  // $1.70 limit. Also exercise the in-flight sibling stop at $1.90.
+  // Read usage from each rematch itself, including every charged stage.
+  for (const [seed, cap, firstRuns] of [[7, 1.7, false], [8, 1.9, true]]) {
+    const r = cliRun(dir, ['--rematch', join('runs', id), '--rematch-seed', String(seed), '--max-usd', String(cap)]);
+    assert.equal(r.status, 4, r.stderr);
+    const path = join(dir, 'runs', `${id}.rematch-${seed}`);
+    const marker = JSON.parse(readFileSync(join(path, 'STOPPED-budget.json'), 'utf8'));
+    const due = cost('criteria') + cost('build') + (firstRuns ? cost('panel-1-a') : 0);
+    const usage = usageSpendOf(path);
+    assert.deepEqual(usage.unknownFiles, []);
+    assert.equal(usage.stages, firstRuns ? 3 : 2);
+    assert.equal(marker.capUsd, cap);
+    assert.equal(marker.gateStageUsd, 1.602);
+    assert.equal(marker.stoppedAt, firstRuns ? 'panel-1-lab-2' : 'panel-1-lab-1');
+    assert.equal(marker.spentUsd, usage.usd);
+    assert.equal(marker.spentUsd, firstRuns ? 0.359 : 0.122);
+    assert.ok(Math.abs(marker.spentUsd - due) < 1e-9, `marker says ${marker.spentUsd}, the sitting paid ${due}`);
+  }
 });
 
 test('money #3: report totals use each stage\'s own usd, which includes a discarded thinking attempt', () => {

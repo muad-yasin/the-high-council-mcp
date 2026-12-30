@@ -225,13 +225,21 @@ test('the dry run: with the order live the exchange rows of a marked direct Anth
   const sum = (cfg, maximum) => estimateChainRows(cfg, { maximum }).reduce((t, r) => t + r.usd, 0);
   assert.ok(sum(on, false) <= sum(config, false), 'the expected figure with the switch on is at or below the switch-off figure');
   assert.ok(sum(on, true) <= sum(config, true), 'the maximum with the switch on is at or below the maximum with it off');
-  // CHANGED ACCEPTED TEST (0.8.4 boundary fix-up; C&C's ruling of 11 Nov 2026). OLD (before 62ea42bd): the expected figure with the switch on EQUALLED the switch-off figure; 62ea42bd loosened both sums to `<=` because the live order makes the on-figure lower, so a dollar move of the marked rows
-  // (a few cents against the exchange's read savings) showed nowhere. NEW: the four sums of this config are pinned as constants (taken from the box output of the edit tree, whose src is the committed tree's: probe_sums): they guard against DRIFT only; that they are right is shown by the per-kind gap table
-  // (test/cost-boundary-panel-kinds.test.js) and by the by-label dump of the move, which was every panel, re-ask, `-solo`, sign-off re-ask and final-read row and no exchange row. The two switch-OFF sums did not move with the fix-up (state M is untouched); the two switch-ON sums did (the boundary lines in the input
-  // and in the marked head of the panel at the write price and the re-ask, `-solo` and sign-off re-ask at the read price). WHY: the `<=` rows cannot see a money move of a few cents; the constants can. Collected, so one drifting sum does not hide another.
+  // The November cache boundary change fixed these four totals. Keeping
+  // both settings catches small movements hidden by a savings comparison.
   const PINNED = { 'expected, switch on': 0.6776195999999999, 'expected, switch off': 0.987016, 'maximum, switch on': 11.4526458, 'maximum, switch off': 23.763490000000008 };
   const GOT = { 'expected, switch on': sum(on, false), 'expected, switch off': sum(config, false), 'maximum, switch on': sum(on, true), 'maximum, switch off': sum(config, true) };
-  assert.deepEqual(Object.entries(PINNED).filter(([k, v]) => !(Math.abs(GOT[k] - v) < 1e-9)).map(([k, v]) => `${k}: ${GOT[k]} !== ${v}`), [], 'the four sums of the dry run of this config are the recorded ones');
+  // Numbered reviews increase input on either cache setting. The upper
+  // difference includes the three possible network resumes. Preserve every
+  // earlier total and check the new amounts and equal increments.
+  const current = { 'expected, switch on': 0.6781036, 'expected, switch off': 0.9875,
+    'maximum, switch on': 11.4596638, 'maximum, switch off': 23.770508 };
+  const mismatches = Object.entries(PINNED).filter(([key, prior]) => {
+    const increment = key.startsWith('maximum') ? 0.007018 : 0.000484;
+    return !(Math.abs(GOT[key] - current[key]) < 1e-9 &&
+      Math.abs((GOT[key] - prior) - increment) < 1e-9);
+  });
+  assert.deepEqual(mismatches.map(([key]) => [key, GOT[key], current[key]]), []);
   const rows = estimateChainRows(on, { maximum: true }), offRows = estimateChainRows(config, { maximum: true });
   const post = rows.find(r => r.label === 'ldebate-L1-a'), offPost = offRows.find(r => r.label === 'ldebate-L1-a');
   assert.ok(post && offPost, 'the ordinary exchange has one row per kind');
