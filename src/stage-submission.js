@@ -152,6 +152,8 @@ export function submitStageAnswer(dir, stage, content, options = {}) {
   // repairs and CLI resumes. Wait only for a short competing writer.
   const unlock = submissionLock(dir);
   try {
+    const issue = options.reviewProblem?.(dir);
+    if (issue) throw new Error(issue);
     return saveSubmission(dir, stage, content, record, claimedBy, chainConfig, unlock);
   } finally { unlock(); }
 }

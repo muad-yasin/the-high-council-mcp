@@ -46,7 +46,7 @@ import { chainIsPaid } from '../start-scope.js';   // H10: a bare max_usd on a r
 import { applyEnvFile, envFileValues, conflictSentence, envFilePathFor, MONEY_NAMES } from '../env-file.js';
 import { waitForProgress as waitForProgressWith } from './progress-wait.js';
 import { inFlightReservations } from '../spend-reservations.js';
-import { isGateId, SIDE_FOLDER_NAME, deriveRunStatus, awaitingUserCap, awaitingUserCaps, awaitingExcerptApproval, awaitingExcerptResume, excerptSwitchForSubmit, runResumability, waitingStage, waitingStages, isRunAlive, SPAWN_FILE, finishedRunState, artifactsBlocked, ARTIFACTS_BLOCKED_FILE, RUN_FOLDER } from '../run-status.js';
+import { isGateId, SIDE_FOLDER_NAME, deriveRunStatus, awaitingUserCap, awaitingUserCaps, awaitingExcerptApproval, awaitingExcerptResume, excerptSwitchForSubmit, runResumability, waitingStage, waitingStages, isRunAlive, trackStartingResume, SPAWN_FILE, finishedRunState, artifactsBlocked, ARTIFACTS_BLOCKED_FILE, RUN_FOLDER } from '../run-status.js';
 import { lockHolder, LOCK_FILE, RunLockedError } from '../run-lock.js';
 import { hasRoute } from '../route-store.js';
 import { currentStageSession } from '../stage-client.js';
@@ -75,7 +75,11 @@ import { childEndOf } from './run-end.js';
 import { readSecretStop, SECRET_MARKER_FILE, secretPauseFiles } from '../secret-pause.js';
 import { savedSecretChoicesMatch } from '../stop-gate.js';
 import { finalReadOn } from '../call-gates.js';
-import { stopIdOf, roundLimitsOf } from '../overseer-rounds.js';
+import { stopIdOf, roundLimitsOf, setRounds } from '../overseer-rounds.js';
+import { reviewCompatibilityProblem } from '../stage-cache.js';
+import { personaForRun } from '../saved-run-settings.js';
+import { parseCriteriaFile } from '../criteria-kinds.js';
+import { fingerprintInputs } from '../cache-integrity.js';
 import { topLayerReadsMade } from '../ladder-resume.js';
 import { PARTIAL_REPORT_FILE } from '../report-shape.js';
 import { memberResumeRedirect } from '../tree-redirect.js';
@@ -275,6 +279,55 @@ function chainFileFor(name, runMeta = null) {   // 0.8.4 HS: the path half of ch
 function chainConfigFor(name, runMeta = null) {
   const found = chainFileFor(name, runMeta);
   return found ? readJson(found) : null; // fs-ok: a chain config file found by name, not a run-folder file
+}
+
+// submit_stage and repair_reply save an answer before the CLI can protect
+// the resume. Check under the writer's lease. Only an old stamped run needs
+// the inputs. Stay inside the same read boundaries as prepare_stage_prompt.
+// Never replace an unavailable task, earlier list or chain with a default.
+function submissionReviewProblem(dir) {
+  return reviewCompatibilityProblem(dir, true, () => {
+    const meta = readRunJson(dir, 'run.json');
+    if (!meta || (meta.cwd && !sameFolder(meta.cwd, work))) return null;
+    const task = p => readRecordedTask(p, work, q => isDeniedPath(q)).text;
+    const text = task(meta.task);
+    const raw = chainConfigFor(meta.chain, meta);
+    if (text === undefined || !raw) return null;
+    const choice = personaForRun(raw, meta);
+    if (choice.refusal) return null;
+    const cfg = choice.config;
+    if (meta.criteriaFile) {
+      const file = task(meta.criteriaFile);
+      if (file === undefined || meta.fromRun) return null;
+      cfg.criteria = parseCriteriaFile(file, '--criteria');
+    }
+    if (meta.fromRun) {
+      const from = resolve(work, meta.fromRun);
+      if (dirname(from) !== runsDir || !RUN_FOLDER.test(basename(from)) || trustedRunDir(runsDir, basename(from)).refusal) return null;
+      const report = readRunFile(from, 'report.json');
+      let list;
+      if (!report.missing) {
+        const { criteria, criteria_kinds: kinds } = JSON.parse(report.text);
+        list = Array.isArray(kinds) && Array.isArray(criteria) && kinds.length === criteria.length ? kinds : criteria;
+      } else {
+        for (const stage of ['criteria-retry', 'criteria-feasibility-retry', 'criteria']) {
+          const saved = readRunFile(from, stage + '.md');
+          if (saved.missing) continue;
+          const s = saved.text;
+          list = JSON.parse(s.slice(s.indexOf('{'), s.lastIndexOf('}') + 1)).criteria;
+          break;
+        }
+      }
+      if (!Array.isArray(list)) return null;
+      cfg.criteria = list;
+    }
+    // Fingerprint the same pre-route view as the CLI. This read-only check
+    // receives no keys and never selects a route for the resumed run.
+    const { unrouted: resolved } = resolveRun(cfg, { dry: true, env: {} });
+    if (!resolved) return null;
+    if (meta.rounds && !meta.ladder && !roundLimitsOf(resolved).ladder) setRounds(resolved, meta.rounds);
+    return fingerprintInputs(text, resolved);
+  });
 }
 
 // A path a client hands in for the server to read or run against. Same denylist as the seat
@@ -579,9 +632,9 @@ function dryRunPolicyWarnings(chain, task) {
 
 // Starts one run as a detached CLI child and answers once it is past every startup refusal (or has ended): the part of start_run
 // the advice tools share (src/mcp/advice.js). Returns the plain object start_run wraps in text().
-// 13 Oct 2026 (liveness): the server records the child's pid in the run folder at every spawn it makes (src/run-status.js SPAWN_FILE says why: the status reader needs a pid to
+// 13 Oct 2026 (liveness): the server records the child's pid in the run folder for starts and admitted resumes (src/run-status.js SPAWN_FILE says why: the status reader needs a pid to
 // call a just-spawned child `running` before it holds the lock, and a machine-wide search for "any council process" is gone). The folder exists at the spawn on the advice path and on
-// a resume; on start_run the child makes the folder itself and takes the lock on the next line, so the first record is skipped and spawnRun records again once startup is past (below). A refused write (a symbolic link
+// a resume (on resume we defer the write until compatibility is known). On start_run the child makes the folder itself and takes the lock on the next line, so the first record is skipped and spawnRun records again once startup is past (below). A refused write (a symbolic link
 // in the way) leaves the status to the lock and the run.json pid: it costs only that start-up window.
 const recordSpawn = (id, child) => {
   const dir = join(runsDir, id);
@@ -992,7 +1045,7 @@ server.tool('submit_stage', 'Write the answer for an external stage into the run
   const chainConfig = runMeta ? chainConfigFor(runMeta.chain, runMeta) : null;
   let submitted;
   try {
-    submitted = submitStageAnswer(dir, stage, content, { claimedBy: claimed_by, chainConfig, declaredAnswer: declaredAnswerer({ clientInfo: server.server.getClientVersion?.(), model: answered_model }), sessionReads: session_reads, excerptAnswers: excerpt_answers, excerptSwitch: excerptSwitchForSubmit, workDir: work });
+    submitted = submitStageAnswer(dir, stage, content, { reviewProblem: submissionReviewProblem, claimedBy: claimed_by, chainConfig, declaredAnswer: declaredAnswerer({ clientInfo: server.server.getClientVersion?.(), model: answered_model }), sessionReads: session_reads, excerptAnswers: excerpt_answers, excerptSwitch: excerptSwitchForSubmit, workDir: work });
   } catch (e) {
     // Submission can meet the run lock before it writes anything. Report
     // the holder seen at refusal, even if the lock has since changed.
@@ -1027,7 +1080,7 @@ server.tool('submit_stage', 'Write the answer for an external stage into the run
 server.tool('repair_reply', 'For a run paused for a REPAIR (external_prompt shows `repair` with its kind): a seat\'s paid reply could not be read, and THC asks for it to be repaired, never rewritten. Give exactly one of: text, the same reply with only its JSON punctuation fixed (kind near_json; THC takes it only if every word is the same, in the same order); restore_rows, the flagged row numbers where each label already identifies the criterion at its position (kind table_rows, expand only that label to the exact sentence and decline any ambiguous or contradictory label), ids, pairs { from, to } from the request, each an objection id the seat wrote one character off and the id it was shown (kind id_slip; nothing else in the reply changes); or decline: true, which puts the original reply back unchanged, so the stage is read as it would be without a repair. THC writes the repaired reply, keeps the original in the run folder, and resumes the run once no stage is left waiting. A stage is repaired once.', { run: z.string(), stage: STAGE_LABEL, text: z.string().optional().describe('the seat\'s reply with its JSON fixed and no word changed (kind near_json only)'), restore_rows: z.array(z.number().int()).max(200).optional().describe('the row numbers the pause flagged, from 1 (kind table_rows only)'), ids: z.array(z.object({ from: z.string().max(64), to: z.string().max(64) })).max(200).optional().describe('pairs { from, to } as the request names them (kind id_slip only)'), decline: z.boolean().optional().describe('true to put the original reply back unchanged') }, async ({ run, stage, text: replyText, restore_rows, ids, decline }) => {
   { const bad = retryRefusal(run, 'repair_reply', stage); if (bad) return text({ error: bad }); }
   const dir = join(runsDir, run);
-  const done = repairReply(dir, stage, { text: replyText, restoreRows: restore_rows, ids, decline });
+  const done = repairReply(dir, stage, { reviewProblem: submissionReviewProblem, text: replyText, restoreRows: restore_rows, ids, decline });
   if (done.refusal) return text({ error: done.refusal, ...(done.code === 'not_waiting' ? { waiting: waitingStages(dir) } : {}) });
   const result = { repaired: true, stage, kind: done.kind, ...(done.declined ? { declined: true } : {}), ...(done.changed ? { changed: done.changed } : {}), written: `${stage}.md` };
   const member = memberResumeRedirect(readRunJson(dir, 'run.json'), run, councilCommand());
@@ -1204,12 +1257,17 @@ async function resumeOnce(run, maxUsd, { dialog = null, relay = null, raise = nu
   let exited = null;
   child.on('exit', (code, signal) => { exited = { code, signal }; });
   child.unref();
-  recordSpawn(run, child);
+  // Track this startup in memory until the child validates the review
+  // under the run lock. A refused resume must preserve the previous pid.
+  trackStartingResume(join(runsDir, run), child);
   // A real signal, not a fixed window (a fixed 1.5 s read a slow, loaded machine's dying resume
   // as running).
   await untilPastStartup(child, join(runsDir, run), spawnedAt, () => exited);
-  if (exited && exited.code === 21) return relay?.consume ? awaitingCapResult(run, 'resumed') : relay ? relayFlow({ id: run, relay, dialog }) : raise ? raiseDialogFlow({ id: run, dialog }) : capDialogFlow({ id: run, verb: 'resumed', dialog });
   const end = childEndOf(exited, { runDir: join(runsDir, run), spawnedAt });
+  const admitted = exited ? exited.code === 21 || end !== 'failed'
+    : readRunJson(join(runsDir, run), 'run.json')?.pid === child.pid;
+  if (admitted) recordSpawn(run, child);
+  if (exited && exited.code === 21) return relay?.consume ? awaitingCapResult(run, 'resumed') : relay ? relayFlow({ id: run, relay, dialog }) : raise ? raiseDialogFlow({ id: run, dialog }) : capDialogFlow({ id: run, verb: 'resumed', dialog });
   const secretStop = end === 'stopped' && exited.code === 11 ? secretPauseStopText(join(runsDir, run)) : null;
   if (end === 'failed') {
     let logTail = '';

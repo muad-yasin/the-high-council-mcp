@@ -82,7 +82,7 @@ One row per model seated in a shipped chain (mock and external seats are exclude
 ${rows.join('\n')}
 
 Notes
-- "Retry after a cut-off": chains double the cap, bounded by the model's own ceiling (\`retryCeilingOf\`), never below the cap. "(panel)" is a seat's \`panelMaxTokens\`, the cap of its review calls.
+- "Retry after a cut-off": chains double the cap, bounded by the model, transport and any smaller local retry limit (\`retryCeilingOf\`), never below the cap. "(panel)" is a seat's \`panelMaxTokens\`, the cap of its review calls.
 - "Our cap" is what a chain's seat sets; a seat that sets none gets ${fmtTok(SEAT_DEFAULT_MAX_TOKENS)} (shown "(default)"). "Model's max output" is the reasoning table's figure. For a direct provider it is the figure the provider's documents give; for a model in the refresh script's lab-limit map that records a number it is the lab's limit, or, where the row's note (\`maxOutputNote\`) says so, the owner's pick; for the other OpenRouter models it is the OpenRouter list's number, which can differ from the lab's. "no published limit found" means none was found on the lab pages named in the row's dated note (\`maxOutputNote\` in the reasoning table): the seat's cap is then the only bound the harness applies, and the retry column uses the fallback ceiling of \`retryCeilingOf\`. "-" means the table holds no figure. The spend cap projects every call at the seat's cap and, for an Anthropic seat, a possible second attempt at its retry cap.
 - Not in the data yet: the largest reply each OpenRouter endpoint accepts (it can be lower than the model's maximum, and a cap above it narrows routing) and measured speed (tokens per second). Neither is typed here.
 `;

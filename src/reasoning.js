@@ -179,7 +179,7 @@ export function extraWithHighDefault(seat, cap = seat.maxTokens) {
 }
 
 /**
- * The largest reply a seat is retried at: the model's own maximum, bounded by what its transport can return. With no row, the
+ * The largest reply a seat is retried at: the model's own maximum, bounded by the transport and any smaller retained retry limit. With no row, the
  * ceiling the code has always used (`fallback`, 64,000), so a seat the table does not know behaves as in 0.8.0.
  */
 export function retryCeilingOf(seat, fallback = 64_000) {
@@ -187,7 +187,9 @@ export function retryCeilingOf(seat, fallback = 64_000) {
   const transport = REASONING_TABLE.transportCeilings?.[seat.provider];
   const model = typeof row?.maxOutput === 'number' ? row.maxOutput : null;
   if (model === null && transport === undefined) return fallback;
-  return Math.min(model ?? Infinity, transport ?? Infinity);
+  // A larger advertised model output need not increase the size (and
+  // cost) of an automatic retry on an existing route.
+  return Math.min(model ?? Infinity, transport ?? Infinity, row?.retryCeiling ?? Infinity);
 }
 
 // True when `extra` itself STATES a level of high or above, in a field the harness knows (also under `extra_body`, as loweringReasons reads it), or an Anthropic thinking budget that

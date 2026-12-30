@@ -5,7 +5,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { finalReadBlocksAgreement } from './final-read.js';
 import { hostname } from 'node:os';
-import { join, basename } from 'node:path';
+import { join, basename, resolve } from 'node:path';
 import { stopShaOf } from './spend-finish.js';
 import { budgetFinishRecordFor, listGates, readGateAnswer, runCapAuthority, excerptApprovalStops, excerptApprovalWaiting, gatesOfKind, EXCERPT_APPROVAL_KIND, excerptSwitchOf, SHOWN_LINES_MAX, EXCERPT_LINE_NUMBER_MAX, RUN_CAP_KIND, GATE_ID } from './gate.js';
 import { EXIT_AWAITING_EXCERPT_APPROVAL } from './exit-codes.js';
@@ -75,9 +75,27 @@ export function isAlivePid(pid) {
   }
 }
 
-// The file the SERVER writes into a run folder at every spawn it makes (start_run, an advice start, resume_run): the child's pid, host and the time. It exists because
+// Until a resume validates the saved review, keep its pid only in the
+// spawning server. Other processes see the ordinary lock when acquired.
+// Multiple concurrent attempts must not erase one another's liveness.
+const starting = new Map();
+export function trackStartingResume(dir, child) {
+  if (!child.pid) return;
+  const key = resolve(dir);
+  const pending = starting.get(key) ?? new Set();
+  starting.set(key, pending);
+  pending.add(child);
+  const forget = () => {
+    pending.delete(child);
+    if (!pending.size && starting.get(key) === pending) starting.delete(key);
+  };
+  child.once('exit', forget);
+  child.once('error', forget);
+}
+
+// The file the SERVER writes into a run folder after an admitted spawn (start_run, an advice start, resume_run): the child's pid, host and the time. It exists because
 // "no live lock holder" must not read as "stopped" for a child that was just spawned and has not taken the lock yet (the advice path's folder already exists at the spawn; a
-// resume's old run.json pid is dead): `until: settled` settles on anything that is not `running`, so a starting run reading `stopped` would settle early. Written fresh on every spawn.
+// resume's old run.json pid is dead): `until: settled` settles on anything that is not `running`, so a starting run reading `stopped` would settle early. A rejected resume keeps its previous record.
 export const SPAWN_FILE = '.spawn.json';
 export function readSpawn(dir) {
   const r = readRunJson(dir, SPAWN_FILE);
@@ -92,6 +110,7 @@ export function readSpawn(dir) {
 export function isRunAlive(dir, runMeta) {
   const h = lockHolder(dir);
   if (h && h.host === hostname() && isAlivePid(h.pid)) return true;
+  for (const child of starting.get(resolve(dir)) ?? []) if (isAlivePid(child.pid)) return true;
   const sp = readSpawn(dir);
   if (sp && sp.host === hostname() && isAlivePid(sp.pid)) return true;
   return !!(runMeta && runMeta.pid && isAlivePid(runMeta.pid));

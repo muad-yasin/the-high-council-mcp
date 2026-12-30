@@ -2,6 +2,8 @@
 
 ## Known limits, stated plainly
 
+- **Keep the original build and chain for a paused review.** On an older run, even editing the chain description can change the input fingerprint. If a resume refuses, leave the folder and its records intact and use the exact original build, chain and inputs. Matching package versions alone cannot establish compatibility.
+
 - **The panel signs one draft; later stages can change what you receive, and nobody re-reads it.** The dispute pass, the post-sign-off challenge and the final edit are model edits made after
   the last review, and the dissent and cold-read blocks are written by the harness. The run labels this and does not repair it: `report.json` has `signed_text` and `delivered_text`
   (hashes, `same_as_signed`, `changed_by`), `BOARD.md` says so when it applies, and `HANDOFF.md` opens with a banner when a model edit changed the text after the panel signed it (a run the panel did not sign keeps its own "not a signed-off plan" banner). A cold-read or dissent block the harness adds is named in `delivered_text.harness_notes` and gets no banner. The panel is not run

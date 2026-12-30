@@ -12,6 +12,17 @@ that the reviewer already supplied. A missing or ambiguous judgment still needs
 review. See [the format tests](../../test/review-format.test.js) and
 [repair examples](../../test/table-pause.test.js).
 
+When a run predates the saved review format, even the description in its
+chain file contributes to its input fingerprint. Keep the entire folder.
+Use the original inputs, chain and build to resume, including for a replay
+or rematch. Two builds can have the same version. Never add, remove or
+edit a marker to restart an interrupted review. A mismatch or unreadable
+format stops the CLI with exit 2 before replay or spending. On MCP, use the
+same working folder. The server checks an old stamped run before accepting
+an answer or repair. If it cannot reconstruct those inputs safely, return to
+the original setup. The spawning server tracks a pending resume in memory
+until admission. A different process sees the child once it takes the lock.
+
 For selected work, the internal review path can check examples against a separate
 inventory of the signed source. This checks which examples survived into the work
 and the rendered handoff. A matching inventory alone cannot establish that the

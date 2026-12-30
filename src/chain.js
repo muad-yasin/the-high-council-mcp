@@ -196,24 +196,41 @@ export function renderGroundTruth(groundTruth, heading = 'Ground truth (tool out
 // the single most contested, and gets the one extra round this stage
 // spends - never the whole set, so the mechanism can't turn into a second
 // uniform round depth by accident. Exported for direct, offline testing.
-export function pickContestedCriterion(voting) {
+export function pickContestedCriterion(voting, criteria) {
   if (!Array.isArray(voting) || voting.length < 2) return null;
+  const listed = Array.isArray(criteria) && criteria.length > 0;
+  const voters = new Set();
   const failedBy = new Map();
   for (const v of voting) {
+    const seat = seatKeyOf(v.seat);
+    voters.add(seat);
     for (const f of v.critique?.failures || []) {
       if (!f?.criterion) continue;
-      // The same criterion with and without its list number (or case, spacing, a closing full stop) is ONE criterion here, as it is for the objection id; the text kept for it is the first one seen, without its list number.
-      const key = criterionKeyOf(f.criterion);
-      if (!failedBy.has(key)) failedBy.set(key, { criterion: stripListMarker(f.criterion), labs: new Set() });
-      failedBy.get(key).labs.add(seatKeyOf(v.seat));   // by seat KEY: two seats of one model on one layer are two voters (the count is compared with voting.length, a count of seats)
+      // Only a unique binding to THIS approved list can direct more work.
+      // Other objections stay in the review. Without a list, retain the
+      // historical free-text grouping and first spelling.
+      const key = listed ? criterionIndexOf(f.criterion, criteria) : criterionKeyOf(f.criterion);
+      if (listed && key < 0) continue;
+      if (!failedBy.has(key)) {
+        failedBy.set(key, { criterion: listed ? criteria[key] : stripListMarker(f.criterion), labs: new Set() });
+      }
+      failedBy.get(key).labs.add(seat);
     }
   }
+  const votingCount = voters.size;
   let best = null;
-  for (const { criterion, labs } of failedBy.values()) {
-    const failCount = labs.size;
-    if (failCount === 0 || failCount === voting.length) continue; // unanimous - not disagreement
-    const score = Math.min(failCount, voting.length - failCount);
-    if (!best || score > best.score) best = { criterion, failedBy: [...labs].map(labFromKey), votingCount: voting.length, score };
+  // Break listed ties in approved order, independent of failure row order.
+  const keys = [...failedBy.keys()];
+  if (listed) keys.sort((a, b) => a - b);
+  for (const key of keys) {
+    const { criterion, labs } = failedBy.get(key);
+    const score = Math.min(labs.size, votingCount - labs.size);
+    if (!score || (best && best.score >= score)) continue;
+    best = {
+      criterion,
+      ...(listed ? { criterionId: `C${key + 1}` } : {}),
+      failedBy: [...labs].map(labFromKey), votingCount, score,
+    };
   }
   return best;
 }
@@ -3914,8 +3931,23 @@ async function runChainStages({ runRevision, request: requestIn, config, draft: 
     const m = missingCriteriaRows(critique, criteria);
     if (m) missingCriteria.push({ round, lab, ...m });
   };
+  // Explain a bare id in a human-facing record without changing the
+  // original label, the objection key, the reply or any repair input.
+  const titleOfId = label => {
+    if (typeof label !== 'string' || !/^C[1-9]\d*$/.test(label.trim())) return null;
+    const i = criterionIndexOf(label, criteria);
+    return i < 0 ? null : criteria[i];
+  };
+  const titleField = label => {
+    const title = titleOfId(label);
+    return title ? { criterion_title: title } : {};
+  };
   const noteUnevidenced = (critique, round, lab, say) => {
-    const mapped = [...rowCriterionIndex(critique, criteria)].map(([row, i]) => ({ ...row, criterion: criteria[i] }));
+    // The text-only evidence helper cannot distinguish identical titles
+    // of different kinds. Check the bound index before projecting its text.
+    const mapped = [...rowCriterionIndex(critique, criteria)]
+      .filter(([, i]) => criteriaKinds?.[i]?.kind === 'checkable')
+      .map(([row, i]) => ({ ...row, criterion: criteria[i] }));
     for (const criterion of unevidencedCheckableMets({ criteria: mapped }, criteria, criteriaKinds)) {
       metWithoutEvidence.push({ round, lab, criterion });
       say(`    !! MET with no evidence on a checkable criterion: ${criterion}`);
@@ -7451,7 +7483,7 @@ async function runChainStages({ runRevision, request: requestIn, config, draft: 
       // any config that sets it without signoff: 'unanimous', since the
       // disagreement signal below doesn't exist under round-robin signoff).
       if (config.allocator?.enabled) {
-        const contested = pickContestedCriterion(voting);
+        const contested = pickContestedCriterion(voting, criteria);
         if (contested) {
           log(`\nRound ${round} allocator: targeting the panel's most contested criterion (${contested.failedBy.length}/${contested.votingCount} critics FAILED it) for one extra round.`);
           // v7.3 item 3: fire item 1's tool-grounded verification dynamically,
@@ -7478,7 +7510,7 @@ async function runChainStages({ runRevision, request: requestIn, config, draft: 
             user: R.reviserUser({
               request, criteria, draft,
               critique: { failures: [{
-                criterion: contested.criterion,
+                criterion: contested.criterionId ? `${contested.criterionId}. ${contested.criterion}` : contested.criterion,
                 problem: `The panel split on this criterion this round: ${contested.failedBy.length} of ${contested.votingCount} voting critics marked it FAILED, the rest did not.`,
                 fix: '',
               }] },
@@ -7502,6 +7534,7 @@ async function runChainStages({ runRevision, request: requestIn, config, draft: 
           allocatorRounds.push({
             round,
             criterion: contested.criterion,
+            ...(contested.criterionId ? { criterionId: contested.criterionId } : {}),
             failedBy: contested.failedBy,
             votingCount: contested.votingCount,
             tool: toolFired ? toolFired.tool : null,
@@ -7972,7 +8005,7 @@ async function runChainStages({ runRevision, request: requestIn, config, draft: 
       const { latest: r, firstRound } = byKey.get(`${f.lab}\u0000${f.id}`);
       const answer = [...answerBackReplies].filter(x => x.lab === f.lab && x.id === f.id && x.effect === 'sustained' && x.round > firstRound).at(-1);
       const reason = typeof answer?.evidence === 'string' ? answer.evidence.trim() : '';
-      return { name: `${labFromKey(f.lab)}${layerNoteOf(f.lab)}`, lab: labFromKey(f.lab), ...(labFromKey(f.lab) !== f.lab ? { seat: f.lab } : {}), id: f.id, criterion: f.criterion, problem: f.problem || null, ...(f.quote ? { quote: f.quote } : {}),
+      return { name: `${labFromKey(f.lab)}${layerNoteOf(f.lab)}`, lab: labFromKey(f.lab), ...(labFromKey(f.lab) !== f.lab ? { seat: f.lab } : {}), id: f.id, criterion: f.criterion, ...titleField(f.criterion), problem: f.problem || null, ...(f.quote ? { quote: f.quote } : {}),
         rating: { as_raised: sevRun?.asRaised(f.lab, f.id) ?? null, in_force: sevRun?.inForce(f.lab, f.id) ?? null, changes: retags.filter(x => x.lab === f.lab && x.id === f.id).map(x => ({ pass: x.pass, from: x.from, to: x.applied_to ?? x.to, by: x.by === 'handler' ? 'handler' : 'layer3' })) },
         ruling: { layer: r.ruled_layer, round: r.ruled_round, source: r.source, reasons: r.reasons },
         ...(answer ? { kept: { round: answer.round, ...(reason ? { reason } : {}) } } : {}), status: 'open' };
@@ -8056,6 +8089,7 @@ async function runChainStages({ runRevision, request: requestIn, config, draft: 
               : 'never resolved';
         return [
           `### ${f.criterion}`,
+          ...(titleOfId(f.criterion) ? [`Requirement — ${R.claimText(titleOfId(f.criterion)).replace(/\s+/g, ' ')}`] : []),
           `*Raised by ${f.lab ? `${labFromKey(f.lab)}${layerNoteOf(f.lab)}` : 'an unnamed lab'}${r ? `, round ${r}` : ''}, ${status}.*`,   // A-DRAFT (Astra A1): a model on more than one layer names its layer, the shape of the reviser's approved "Raised by" line (roles.js:248)
           ...(sevRun && readSeverity(sevShown([f])[0].severity).ok ? [`Severity: ${sevShown([f])[0].severity}`] : []),   // TAGS SHOWN (A-DRAFT): with the severity switch the row shows its rating in force, the number the judge wrote (or the re-tag), no band words; a missing or unreadable tag shows nothing; the "Raised by" line above is untouched (it is owner-approved text)
           '',
@@ -8093,6 +8127,7 @@ async function runChainStages({ runRevision, request: requestIn, config, draft: 
       stopped_at_round: noHeardReviewer ? noHeardReviewer.round : notQuorate ? notQuorate.round : layerStop ? layerStop.round : earlyFinish ? earlyFinish.pass : escalatedEnd ? escalatedEnd.pass : stalled ? stalled.round : (finalPanelRound ?? (Number.isInteger(finishedStop?.pass) ? finishedStop.pass : maxRounds)),   // a finish that cut the first pass leaves no panel round: the pass it cut, not the round cap
       open_objections: openFailures.map(f => ({
         criterion: f.criterion,
+        ...titleField(f.criterion),
         lab: f.lab ? labFromKey(f.lab) : null,
         ...(f.lab && labFromKey(f.lab) !== f.lab ? { seat: f.lab } : {}),
         problem: f.problem || null,
@@ -8609,7 +8644,7 @@ async function runChainStages({ runRevision, request: requestIn, config, draft: 
       // Keep exactly what the panel count describes, without inventing a vote.
       if (!currentReview && !signedAtPanel && !dispute && panelVerdicts.some(v => v.cut)) {
         signedText.open_at_finish = standingAtEnd.map(f => ({
-          id: f.id, lab: f.lab ? labFromKey(f.lab) : null, criterion: f.criterion, problem: f.problem ?? null,
+          id: f.id, lab: f.lab ? labFromKey(f.lab) : null, criterion: f.criterion, ...titleField(f.criterion), problem: f.problem ?? null,
         }));
       }
       return { signedText, deliveredText: l.delivered_text, ...(l.handoff_text ? { handoffText: l.handoff_text } : {}) }; })(),

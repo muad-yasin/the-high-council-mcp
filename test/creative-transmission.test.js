@@ -28,7 +28,7 @@ beforeEach(t => {
   t.after(() => assert.equal(blocked.mock.callCount(), 0, 'even a caught transport attempt fails'));
 });
 
-async function run({ settings = {}, script = {}, request = task, draft } = {}) {
+async function run({ settings = {}, script = {}, request = task, draft, legacyReview = false } = {}) {
   const config = structuredClone({ ...base, ...settings });
   assert.ok(isOfflineMockChain(config));
   const prompts = [], starts = [], money = [];
@@ -46,6 +46,7 @@ async function run({ settings = {}, script = {}, request = task, draft } = {}) {
   });
   // A script only consumes the actual prompt for this label. Unscripted seats use
   // the mock adapter. Cache lookups before prompt assembly do not count as receipt.
+  if (legacyReview) setCache({ legacyReview, get: () => null });
   if (Object.keys(script).length) setCache({ get(label) {
     const p = input(label);
     if (!p || !Object.hasOwn(script, label)) return null;
@@ -101,7 +102,7 @@ test('ordinary debate: absent and disabled options preserve every prompt, dispos
   assert.deepEqual(a.prompts, b.prompts);
   assert.deepEqual(a.report, b.report);
   assert.deepEqual(a.result, b.result);
-  assert.equal(digest(a), 'e38b4121d12f914950eaef4e96e365d84bb182b0e73ac7e9ec75c98f55f6aa82');
+  assert.equal(digest(a), 'bb4a73b868f457f99795ada81a2bf885a21d0e53fab646e231650f864fb4439a');
   assert.deepEqual(a.report.proposals.map(p => [p.id, p.attempt, p.amended]), [['MOCKA-1', 1, true], ['MOCKB-1', 1, true]]);
   assert.deepEqual(a.report.scoreboard.rows.map(r => [r.id, r.status]), [['MOCKA-1', 'accepted'], ['MOCKB-1', 'cut']]);
   assert.deepEqual(a.report.debate.replies.map(r => [r.id, r.action]), [['MOCKA-1', 'amend'], ['MOCKB-1', 'amend']]);
@@ -130,7 +131,7 @@ test('a fixture price triggers one reservation followed by one settlement', asyn
 test('legacy open scope: both writers still receive the restrictive rule beside permission to add scope', async () => {
   const r = await run({ settings: { scope: 'open' } });
   assert.deepEqual(r.starts, ordinary);
-  assert.equal(digest(r), 'a4ea154fe6f71f8af66a8b8458a63491824f884b2daa81819c2bf89ee15f097d');
+  assert.equal(digest(r), '7d1c67a6d852d02aab19d5dc26de6f3eadf171fa3b0be9c71463b627bebdf295');
   assert.match(r.input('build').system, /Do not add features[\s\S]+You may add features/);
   assert.match(r.input('revise-1').system, /Adding unrequested scope is a defect[\s\S]+you may add scope/);
   assert.match(r.input('panel-1-mock-a').system, /Scope is OPEN/);
@@ -141,13 +142,51 @@ test('a supplied draft goes directly to review and handoff', async () => {
   const a = await run({ draft }), b = await run({ draft, settings: disabled });
   assert.deepEqual(a.prompts, b.prompts);
   assert.deepEqual(a.report, b.report);
-  assert.equal(digest(a), '465caa4dc305d039e98228968b66bfd1dac032c91fc34e2d004ca54216fef36a');
+  assert.equal(digest(a), '23e9b82c0a00c4ecbd9ce50a1c8e6d0a2a369d4dc861fa015412f84f7efdc0bd');
   assert.deepEqual(a.starts, ['criteria', 'panel-1-mock-a', 'panel-1-mock-b', 'handoff']);
   assert.deepEqual(a.report.proposals, []);
   assert.equal(a.report.debate, null);
   assert.equal(a.report.scoreboard, null);
   for (const p of a.prompts.slice(1)) assert.ok(p.user.includes(draft), p.label);
   assert.equal(a.result.deliverable, draft);
+});
+
+// Pin both sides of the wording change. The expected edit is independent
+// of the production template and runs only on captured panel system text.
+test('legacy prompts differ only by the three approved panel instructions', async () => {
+  const cases = [
+    [{}, 4, 'e38b4121d12f914950eaef4e96e365d84bb182b0e73ac7e9ec75c98f55f6aa82'],
+    [{ settings: { scope: 'open' } }, 4, 'a4ea154fe6f71f8af66a8b8458a63491824f884b2daa81819c2bf89ee15f097d'],
+    [{ draft: '# A supplied activity plan\n\nREVISED MOCK DELIVERABLE\n\n## Assumptions\nLocal data only.' }, 2, '465caa4dc305d039e98228968b66bfd1dac032c91fc34e2d004ca54216fef36a'],
+  ];
+  const rule = '- Never answer "could this be better?"';
+  const edits = [
+    [rule, '- Use each listed ID exactly once in "criteria". List item 1 is C1, item 2 is C2, and so on. Write the ID alone in "criterion". Keep the evidence in "evidence".\n' + rule],
+    ['<the criterion, verbatim>', '<bare ID, e.g. C1>'],
+    ['"criterion": "<verbatim>"', '"criterion": "<same bare ID for each defect on that item, or the exact unlisted requirement>"'],
+  ];
+  for (const [options, panels, original] of cases) {
+    const legacy = await run({ ...options, legacyReview: true });
+    const current = await run(options);
+    assert.equal(digest(legacy), original);
+    let count = 0;
+    const expected = legacy.prompts.map(p => {
+      if (!p.label.startsWith('panel-')) return p;
+      let system = p.system;
+      for (const [from, to] of edits) {
+        const parts = system.split(from);
+        assert.equal(parts.length, 2, p.label);
+        system = parts.join(to);
+      }
+      assert.notEqual(system, p.system);
+      count++;
+      return { ...p, system };
+    });
+    assert.equal(count, panels);
+    assert.deepEqual(Buffer.from(JSON.stringify(current.prompts)), Buffer.from(JSON.stringify(expected)));
+    assert.equal(current.result.handoff, legacy.result.handoff);
+    assert.equal(current.result.deliverable, legacy.result.deliverable);
+  }
 });
 
 // All evidence is fictional and already on paper. There is no source reader in this test.

@@ -115,7 +115,7 @@ import { shortExchangeOn } from './short-exchange.js';
 import { stepOk } from './ladder-steps.js';
 import { relayCommand, rulingAddCommand, rulingWithdrawCommand, retagAddCommand, routeDecideCommand, pauseCommand } from './gate-relay-cli.js';
 import { handlerRetagsOf } from './handler-retags.js';
-import { makeStageCache, writeSideStage, foldSupersededInto, endpointField, isReviewFormatRecord } from './stage-cache.js';
+import { makeStageCache, writeSideStage, foldSupersededInto, endpointField, isReviewFormatRecord, reviewCompatibilityProblem } from './stage-cache.js';
 import { foldUnreplayedInto } from './unreplayed.js';
 import { moneySectionOf } from './board-money.js';
 import { supersededSpendOf, supersededStagesOf, recordLostCharge, recordCall, costFolderProblem } from './superseded.js';
@@ -1716,14 +1716,24 @@ else {
 // makes the folder, takes the lock (a live process on the same folder is refused, and `isRunAlive` now reads the folder as running, not "stopped, resumable"), clears an earlier sitting's stop markers (they describe the run as
 // it stood at that stop), counts what earlier sittings already spent (including stages this sitting may never reach: a resume cannot lap the cap, as on --resume), arms the cache and the reservation sink, and says what a resume
 // keeps and what is left. Returns the stage writer. Rule 8b stands: a folder with nothing or only reservations is simply reused; one with stage files is resumed; report.json means finished (refused by the caller).
-function armSideRun(what, dir, config, fingerprint) {
+function beginSideRun(what, dir, fingerprint) {
   mkdirSync(dir, { recursive: true });
   let lease;
   try { lease = acquireRunLock(dir); } catch (err) {
     if (err instanceof RunLockedError) { console.error(`${what}: ${err.message} Nothing was run.`); process.exit(2); }
     throw err;
   }
+  // A replay's first question may be on disk without a finished stage,
+  // run.json or envelope. Even the spending gate must wait for this check.
+  const reviewStarted = existsSync(join(dir, 'run.json')) || existsSync(join(dir, 'verdict-envelope.json'))
+    || readdirSync(dir).some(f => /\.(?:prompt|usage|repair)\.json$/.test(f));
+  const issue = reviewCompatibilityProblem(dir, reviewStarted, fingerprint);
+  if (issue) { console.error(what + ' ' + issue); process.exit(2); }
   checkRecording(dir, true);
+  return { what, dir, fingerprint, lease, reviewStarted };
+}
+
+function armSideRun({ what, dir, fingerprint, lease, reviewStarted }, config) {
   recoverStageMove(dir, lease, fingerprint);
   armEarlierPayments(dir);
   for (const f of ['STOPPED-budget.json', 'STOPPED-budget.md', PARTIAL_REPORT_FILE, PARTIAL_BOARD_FILE, PARTIAL_DELIVERABLE_FILE]) { if (existsSync(join(dir, f))) rmSync(join(dir, f)); }
@@ -1731,7 +1741,7 @@ function armSideRun(what, dir, config, fingerprint) {
   setChargeHook(c => recordLostCharge(dir, c.label, c));   // CR-1D-001: a call that fails after it was sent (billed, unreadable) or a discarded thinking attempt leaves its charge in THIS folder, as on a run and on --resume: the next sitting and --spend count it
   const unverified = [];
   setCache(makeStageCache({ dir, lease, fingerprint, unverified,
-    reviewStarted: !!unfinished || existsSync(join(dir, 'run.json')) || existsSync(join(dir, 'verdict-envelope.json')) }));
+    reviewStarted: reviewStarted || !!unfinished }));
   const envelope = sideEnvelopeFlag(dir, !!unfinished, !!held('verdictEnvelopeSection')); // E3b unit three: src/verdict-envelope.js
   setEnvelopeStore(fileEnvelopeStore(dir)); // E3b unit three: the reply-identity records of a side run live in ITS folder, beside its stage files
   setEnvelopeInForce(envelope);
@@ -2207,12 +2217,13 @@ if (rematchArg) {
   refuseStray();   // T1-1: the last refusal before the budget, the folder and the first call (every refusal of this block is above)
   // T5a: a PAID rematch waits for a limit a person types, in the rematch folder itself (made here, after every refusal above). The seed is part of the folder's name, so the printed next step carries it: a second invocation without it would be another rematch.
   const rematchAgain = againCommand(argv.includes('--rematch-seed') ? [] : ['--rematch-seed', String(seed)]);
+  const rematchStart = beginSideRun('--rematch', rematchRunDir, fingerprintInputs(originalRequest, rematchConfig));
   const rematchCap = rematchPaid ? await sideLimitOrExit({
     verb: 'rematch', dir: rematchRunDir, runId: rematchRunId, config: rematchConfig, subject: { chain: chainName, task: originalTaskPath }, again: rematchAgain, typedReads: rematchSettings.typedReads,
     scopeBaseOf: () => ({ taskSha256: sha256Hex(originalRequest), contextSha256: null, chainSha256: rematchSettings.chainSha256, policySha256: policySha256Of(work), sensitivityFloor: null, piiMode: null }),
   }) : maxUsd;
   setBudgetOrExit(rematchCap); // before armSideRun: setBudget starts the counters again, and the earlier sittings' spend is counted into them
-  const rematchSide = armSideRun('--rematch', rematchRunDir, rematchConfig, fingerprintInputs(originalRequest, rematchConfig));
+  const rematchSide = armSideRun(rematchStart, rematchConfig);
   if (!existsSync(join(rematchRunDir, 'run.json'))) writeFileSync(join(rematchRunDir, 'run.json'), JSON.stringify({
     chain: chainName, task: originalTaskPath, rematchOf: basename(originalRunDir), rematchSeed: seed, ...rematchSettings.record,
   }, null, 2));
@@ -2370,6 +2381,7 @@ if (argv.includes('--replay')) {
         const paidNow = chainIsPaid(config);
         if (paidNow && !replayPaid) { console.error('--replay: the chain could not be read before the run, so no limit can be asked for it. Nothing was started.'); process.exit(2); }
         if (!paidNow && replayPaid) { setBudgetOrExit(maxUsd); console.log(`cap:   ${maxUsd === null ? 'none - this replay has no spend ceiling' : `${formatUsd(maxUsd)} (--max-usd)`}`); }
+        const replayStart = beginSideRun('--replay', dir, fingerprint);
         if (paidNow) {
           const replayCap = await sideLimitOrExit({
             verb: 'replay', dir, runId: basename(dir), config, subject: { chain: config.name, task: runMetaForChain.task }, again: replayAgain, typedReads: replaySettings.typedReads,
@@ -2378,7 +2390,7 @@ if (argv.includes('--replay')) {
           setBudgetOrExit(replayCap);
           console.log(`cap:   ${formatUsd(replayCap)} (the limit typed for this replay)`);
         }
-        return armSideRun('--replay', dir, config, fingerprint);
+        return armSideRun(replayStart, config);
       },
     });
     console.log(`\nWrote ${replayDir} (report.json, deliverable.md, replay-diff.json).`);
@@ -3927,12 +3939,17 @@ capsRaiseTargets = capsArmed.length && argv.includes('--raise-cap') ? [raiseCapI
   const bad = raiseFlagRefusal({ argv, resumeMeta, capsArmed, raiseCapId, stopCap: capsStopCap, capGateApplies, capsRaiseUnknownSentence, capsRaiseNameSentence });
   if (bad) { console.error(`${bad} Nothing was recorded, run or spent.`); process.exit(2); }
 }
+// Recover before rewriting the run for a new sitting. Use exactly the
+// inputs the cache will see, including the saved off-ladder round bound.
+if (resumeMeta?.rounds && !ladderEff) setRounds(config, resumeMeta.rounds);
+const cacheFingerprint = fingerprintInputs(rawTaskTextForCacheFingerprint, claudeRoute !== 'anthropic' ? { ...claudeRouting.unrouted, ...config, seats: claudeRouting.unrouted.seats, ...(claudeRouting.unrouted.preflight !== undefined ? { preflight: claudeRouting.unrouted.preflight } : {}), ...(claudeRouting.unrouted.prompt_cache !== undefined ? { prompt_cache: claudeRouting.unrouted.prompt_cache } : {}) } : config);      // a session route may drop `prompt_cache` (no seat is left that can use it): the fingerprint still reads the chain as written, so a mode change keeps every finished stage. The unrouted chain is spread FIRST so the keys keep the chain's own order (JSON.stringify is order-sensitive: a key put back at the end of the object hashes differently; found by test/session-caching.test.js SC-2 on the merged tree)
+const reviewProblem = () => reviewCompatibilityProblem(runDir, !!resumeMeta, cacheFingerprint);
 // S20 slice 2, control 1: the request. Every refusal a plain resume makes before the run folder and the lock has been passed, so the flag now RECORDS what the person asked and stops: one `route_requested` line in the gate ledger (the run lock taken for the instant of
 // the write, with the refusals re-run under it: src/run-controls.js requestRoute), exit 27, nothing run, nothing spent. It sits BEFORE the lock, the run.json rewrite and every refusal a resume makes after them (a changed task or context, exit 14; blocked artifacts, 9;
 // the cap gate): those belong to the resume that follows the handler's decision (Mini-C&C R307, A). It reaches no cap gate, setBudget, invoke or reservation: nothing below this block runs.
 if (argv.includes('--next-pass-layer-3')) {
   const wordsGiven = flag('person-words', null);   // R2-tty: given = the handler session relays the person's request (channel session); not given = the person at the terminal (askRoute reads the streams)
-  const res = askRoute(runDir, { personWords: wordsGiven === true ? '' : wordsGiven, stdin: process.stdin, stdout: process.stdout, ladder: ladderEff, config });
+  const res = askRoute(runDir, { personWords: wordsGiven === true ? '' : wordsGiven, stdin: process.stdin, stdout: process.stdout, ladder: ladderEff, config, reviewProblem });
   if (!res.ok && res.code === 'run_locked') { console.error(`\n${res.message}`); process.exit(EXIT_RUN_LOCKED); }
   if (!res.ok) { console.error(`--next-pass-layer-3: ${res.message} Nothing was recorded, run or spent.`); process.exit(2); }   // A-DRAFT
   console.log(`--next-pass-layer-3: pass ${res.pass}: a request to start the pass at layer 3 is recorded (request ${res.seq}). The run now waits for the handler's decision: council route-decide ${resumeRun} ${res.seq} --route --reason "..." (or --decline). Nothing was run and nothing was spent.`);   // A-DRAFT
@@ -3949,13 +3966,12 @@ try {
   console.error(`\n${err.message}`);
   process.exit(EXIT_RUN_LOCKED);
 }
+// Refuse before recovery, choices, budget records or even the new sitting's pid.
+const incompatibleReview = reviewProblem();
+if (incompatibleReview) { console.error(incompatibleReview); process.exit(2); }
 // Main runs can pause on a paid reply for a repair, even with no
 // external seats. Check before a request can leave this sitting.
 checkRecording(runDir, true);
-// Recover before rewriting the run for a new sitting. Use exactly the
-// inputs the cache will see, including the saved off-ladder round bound.
-if (resumeMeta?.rounds && !ladderEff) setRounds(config, resumeMeta.rounds);
-const cacheFingerprint = fingerprintInputs(rawTaskTextForCacheFingerprint, claudeRoute !== 'anthropic' ? { ...claudeRouting.unrouted, ...config, seats: claudeRouting.unrouted.seats, ...(claudeRouting.unrouted.preflight !== undefined ? { preflight: claudeRouting.unrouted.preflight } : {}), ...(claudeRouting.unrouted.prompt_cache !== undefined ? { prompt_cache: claudeRouting.unrouted.prompt_cache } : {}) } : config);      // a session route may drop `prompt_cache` (no seat is left that can use it): the fingerprint still reads the chain as written, so a mode change keeps every finished stage. The unrouted chain is spread FIRST so the keys keep the chain's own order (JSON.stringify is order-sensitive: a key put back at the end of the object hashes differently; found by test/session-caching.test.js SC-2 on the merged tree)
 let recoveredStages;
 if (resumeMeta) {
   if (!treeLineage && !budgetFinishNow && !budgetFinishOnly && !secretFinishAtOnce) {

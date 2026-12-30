@@ -31,7 +31,7 @@ const KIND_INPUT = { near_json: ['text', 'a reply that is almost JSON'], table_r
 const declineOnly = stage => refuse('not_taken', `The repair of "${stage}" was not taken. Leave the judge's words unchanged. Give decline: true. Nothing was written`);
 const kindRefusal = (stage, kind, given) => refuse('kind', `"${stage}" waits for a repair of ${KIND_INPUT[kind][1]}: give ${KIND_INPUT[kind][0]} (or decline: true), not ${given}; nothing was written`);
 
-export function repairReply(dir, stage, { text, restoreRows, ids, decline, stageContext } = {}) {
+export function repairReply(dir, stage, { text, restoreRows, ids, decline, stageContext, reviewProblem } = {}) {
   const managed = hasRoute(dir);
   if (managed || stageContext) requireRoute(managed && stageContext, 'Requires a pinned repair');
   const given = [typeof text === 'string', Array.isArray(restoreRows), Array.isArray(ids), decline === true].filter(Boolean).length;
@@ -44,6 +44,8 @@ export function repairReply(dir, stage, { text, restoreRows, ids, decline, stage
   let unlock;
   try { unlock = submissionLock(dir); } catch (e) { return refuse('busy', e.message); }
   try {
+    const issue = reviewProblem?.(dir);
+    if (issue) return refuse('saved_review_incompatible', issue);
     return repairWhileLocked(dir, stage, { text, restoreRows, ids, decline, managed, lease: unlock });
   } finally { unlock(); }
 }

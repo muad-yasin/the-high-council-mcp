@@ -59,32 +59,44 @@ export function isReviewFormatRecord(dir, entry) {
   return entry === REVIEW_FILE && readLocalFile(dir, entry).text === REVIEW_BYTES;
 }
 
-function legacyReviewAt(dir, started, fingerprint) {
+// Inspect under the same lease as the action. An old review's input
+// fingerprint includes even a display-only change to the chain description.
+// A server accepting an answer can defer loading the task until a stamp needs
+// comparison. Only cache construction may create a marker for a new run.
+const KEEP_REVIEW = 'Keep the folder intact. Resume with the original build, original chain and original inputs. Nothing was run or spent.';
+const CHANGED_REVIEW = 'The saved review has different or unreadable inputs. ' + KEEP_REVIEW;
+
+function inspectReview(dir, started, fingerprint) {
   const saved = readLocalFile(dir, REVIEW_FILE);
   if (!saved.missing) {
-    if (saved.text !== REVIEW_BYTES) throw new Error('Unrecognized saved review format');
-    return false;
+    return saved.text === REVIEW_BYTES ? { legacy: false }
+      : { problem: 'Unrecognized saved review format. ' + KEEP_REVIEW };
   }
-  if (started === undefined) return existsSync(join(dir, 'run.json'));
-  if (started) {
-    // Even a new cost printed in a chain description can change the input
-    // fingerprint. Do not silently release any old pause or ask again in
-    // order to adopt this build's chain. This never updates a saved stamp.
-    for (const name of readdirSync(dir)) {
-      if (!/\.(?:prompt|usage|repair)\.json$/.test(name)) continue;
-      const record = readLocalFile(dir, name);
-      let stamp;
-      try { stamp = JSON.parse(record.text); } catch { /* an unreadable record is not a match */ }
-      if (!stamp || typeof stamp !== 'object' || Array.isArray(stamp)
-          || (stamp.inputsFingerprint != null && stamp.inputsFingerprint !== fingerprint)) {
-        throw Object.assign(new Error('The saved review has different or unreadable inputs. Keep its folder intact and resume with the original build and inputs.'),
-          { controlFlow: true });
-      }
-    }
-    return true;
+  if (started === undefined) return { legacy: existsSync(join(dir, 'run.json')) };
+  if (!started) return { legacy: false, initialize: true };
+  for (const name of readdirSync(dir)) {
+    if (!/\.(?:prompt|usage|repair)\.json$/.test(name)) continue;
+    const record = readLocalFile(dir, name);
+    let stamp;
+    try { stamp = JSON.parse(record.text); } catch { return { problem: CHANGED_REVIEW }; }
+    if (!stamp || typeof stamp !== 'object' || Array.isArray(stamp)) return { problem: CHANGED_REVIEW };
+    if (stamp.inputsFingerprint == null) continue;
+    if (typeof fingerprint === 'function') fingerprint = fingerprint();
+    if (stamp.inputsFingerprint !== fingerprint) return { problem: CHANGED_REVIEW };
   }
-  writeFileSync(join(dir, REVIEW_FILE), REVIEW_BYTES, { flag: 'wx', mode: 0o600 });
-  return false;
+  return { legacy: true };
+}
+
+export function reviewCompatibilityProblem(dir, started, fingerprint) {
+  try { return inspectReview(dir, started, fingerprint).problem ?? null; }
+  catch { return CHANGED_REVIEW; }
+}
+
+function legacyReviewAt(dir, started, fingerprint) {
+  const result = inspectReview(dir, started, fingerprint);
+  if (result.problem) throw Object.assign(new Error(result.problem), { controlFlow: true });
+  if (result.initialize) writeFileSync(join(dir, REVIEW_FILE), REVIEW_BYTES, { flag: 'wx', mode: 0o600 });
+  return result.legacy;
 }
 
 export function makeStageCache({ dir, lease, fingerprint, unverified = [], wording = null, resume, recoveredStages, reviewStarted }) {
