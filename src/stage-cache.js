@@ -15,13 +15,13 @@ import { receiptCache } from './stage-receipt.js';
 import { isDeepStrictEqual as same } from 'node:util';
 import { digest, readRoute, requireRoute } from './route-store.js';
 import { promptSha256Of } from './cache-integrity.js';
-import { readRunJson, submissionProblem } from './run-files.js';
+import { readLocalFile, readRunJson, submissionProblem } from './run-files.js';
 import { archiveRefusal } from './refusal-archive.js';
 import { keptLineOf, keptRouteLineOf, textHashOf, wordingChanged, routeChanged } from './stale-guard.js';   // 0.8.4 T14
 import { billedFieldsOf, discardedFieldOf } from './billed-facts.js';
 import { foldProviderReportedInto } from './provider-reported.js';
 import { foldCountedInto } from './counted-spend.js';
-import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { countSavedStage } from './chain.js';
 import { endpointNameOf } from './providers.js';
@@ -46,10 +46,65 @@ export function checkProposalReplay(step, packet, frame, fingerprint) {
     && decision.packet.frame === digest(frame), 'Changed replay');
 }
 
-export function makeStageCache({ dir, lease, fingerprint, unverified = [], wording = null, resume, recoveredStages }) {
+// CLI runs (including replay and rematch) set this under the run lock
+// before sending any stage. Missing on resume means the old language.
+// This record selects wording only. Prompt, answer and payment checks
+// still use their own original records.
+const REVIEW_FILE = 'review-format.json';
+const REVIEW_BYTES = '{"criteria":"bare-id-v1"}\n';
+
+// A request for initial spending limits also has this marker. Only its
+// exact, locally readable form is metadata when listing work before arming.
+export function isReviewFormatRecord(dir, entry) {
+  return entry === REVIEW_FILE && readLocalFile(dir, entry).text === REVIEW_BYTES;
+}
+
+function legacyReviewAt(dir, started, fingerprint) {
+  const saved = readLocalFile(dir, REVIEW_FILE);
+  if (!saved.missing) {
+    if (saved.text !== REVIEW_BYTES) throw new Error('Unrecognized saved review format');
+    return false;
+  }
+  if (started === undefined) return existsSync(join(dir, 'run.json'));
+  if (started) {
+    // Even a new cost printed in a chain description can change the input
+    // fingerprint. Do not silently release any old pause or ask again in
+    // order to adopt this build's chain. This never updates a saved stamp.
+    for (const name of readdirSync(dir)) {
+      if (!/\.(?:prompt|usage|repair)\.json$/.test(name)) continue;
+      const record = readLocalFile(dir, name);
+      let stamp;
+      try { stamp = JSON.parse(record.text); } catch { /* an unreadable record is not a match */ }
+      if (!stamp || typeof stamp !== 'object' || Array.isArray(stamp)
+          || (stamp.inputsFingerprint != null && stamp.inputsFingerprint !== fingerprint)) {
+        throw Object.assign(new Error('The saved review has different or unreadable inputs. Keep its folder intact and resume with the original build and inputs.'),
+          { controlFlow: true });
+      }
+    }
+    return true;
+  }
+  writeFileSync(join(dir, REVIEW_FILE), REVIEW_BYTES, { flag: 'wx', mode: 0o600 });
+  return false;
+}
+
+export function makeStageCache({ dir, lease, fingerprint, unverified = [], wording = null, resume, recoveredStages, reviewStarted }) {
   const examined = new Map();
   const receipts = receiptCache(dir, fingerprint, resume);
+  const legacyReview = legacyReviewAt(dir, reviewStarted, fingerprint);
+  function checkReview(label, asked, stamp) {
+    // An unresolved table never authorizes a different question. CLI
+    // continuations of earlier runs also keep the exact saved reviews.
+    // A caller making an explicit new draft in an in-process cache still
+    // has its normal stale handling for unrelated JSON and id repairs.
+    if ((stamp?.kind === 'table_rows' || (legacyReview && reviewStarted))
+      && /^(?:panel|critique|ldebate|final-read)-/.test(label) && asked
+      && stamp?.promptHash && asked !== stamp.promptHash) {
+      throw Object.assign(new Error(`The saved question for "${label}" differs from this review. Keep the original and resume with its own inputs.`),
+        { controlFlow: true });
+    }
+  }
   return {
+    legacyReview,
     ...(receipts.beforeSend && { beforeSend: receipts.beforeSend }),
     get: (label, promptHash = null) => {
       examined.delete(label);
@@ -59,6 +114,8 @@ export function makeStageCache({ dir, lease, fingerprint, unverified = [], wordi
       const issue = submissionProblem(dir, label);
       if (issue) throw Object.assign(new Error(issue), { controlFlow: true });
       const marker = repairMarkerOf(dir, label);
+      checkReview(label, promptHash, marker);
+      if (legacyReview && !existsSync(t)) checkReview(label, promptHash, readRunJson(dir, label + '.prompt.json'));
       if (marker?.accepted) acceptRepair(dir, label, marker);   // an acceptance cut short by a crash (marker rewritten as accepted, not yet moved): finished here
       else if (marker) finishMove(dir, label, marker);   // a pause cut short by a crash (marker written, reply still in place): finished here, never a call
       const repair = marker && !marker.accepted ? marker : null;
@@ -94,6 +151,7 @@ export function makeStageCache({ dir, lease, fingerprint, unverified = [], wordi
           return null;
         }
       }
+      checkReview(label, promptHash, u);
       const staleInputs = !!u.inputsFingerprint && u.inputsFingerprint !== fingerprint;
       // Only the ordinary wording ledger can keep a different prompt
       // after an update. Let it check the upstream answers and record
@@ -135,6 +193,7 @@ export function makeStageCache({ dir, lease, fingerprint, unverified = [], wordi
       if (waiting !== undefined) return waiting;
       const m = repairMarkerOf(dir, label);
       if (!m || m.accepted) return null;
+      checkReview(label, promptHash, m);
       finishMove(dir, label, m);
       if (existsSync(join(dir, `${label}.md`))) return null;
       // Keep the paid record at its label so reopening or releasing a

@@ -1,5 +1,6 @@
 // Fabricated plan, approval source and reviewed checks. No participant can
 // supply a decision or a construction authorization in this harness.
+import { reviewNotes } from './review-notes.js';
 import { join } from 'node:path';
 import { writeFileSync } from 'node:fs';
 import { digest } from '../../src/route-store.js';
@@ -87,9 +88,9 @@ export function scriptedRun() {
   return r;
 }
 
-export function approvedIndex(run, index, taskText, draft, report) {
+export function approvedIndex(run, index, taskText, draft, report, reviewer = reviewNotes) {
   const { dir, ctx, route } = run;
-  const scope = { taskText, body: draft, requiresBuild: index.requiresBuild };
+  const scope = { taskText, body: draft, requiresBuild: index.requiresBuild, required: reviewer(report, draft) };
   const decisions = new Set(), permits = new Set();
   Object.assign(ctx, { currentScope: () => scope, reviewed: (_, head, value) =>
     digest(index) === digest(value) && head.signed === report.signed_text.sha256,
@@ -111,7 +112,7 @@ export function approvedIndex(run, index, taskText, draft, report) {
   return { ...run, scope, review, permits, decisions, pick, report, draft, index };
 }
 
-export function reviewed(index = film(), changes = {}, run = scriptedRun()) {
+export function reviewed(index = film(), changes = {}, run = scriptedRun(), reviewer = reviewNotes) {
   const draft = passages(index);
   const taskText = index.requiresBuild ? 'Design a local editor.' : 'Spot an empty space in a drawer.';
   const criteria = index.requiresBuild ? ['Capture a frame.', 'Edit a shot.', 'Preview.', 'Export.'] : ['Spot a gap.'];
@@ -122,5 +123,5 @@ export function reviewed(index = film(), changes = {}, run = scriptedRun()) {
     ...changes };
   writeFileSync(join(run.dir, 'report.json'), JSON.stringify(report));
   writeFileSync(join(run.dir, 'deliverable.md'), draft);
-  return approvedIndex(run, index, taskText, draft, report);
+  return approvedIndex(run, index, taskText, draft, report, reviewer);
 }

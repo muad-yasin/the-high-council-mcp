@@ -140,7 +140,8 @@ test('T-5 the real CLI says what a table pause is: the terminal line names a sig
   const p = spawnSync(process.execPath, [cli, '--chain', 'table-pause-cli', '--task', 'tasks/t.md'], { cwd: work, env: { PATH: process.env.PATH, HOME: work }, encoding: 'utf8', timeout: 60_000 });
   const run = join(work, 'runs', readdirSync(join(work, 'runs'))[0]);
   const needs = (() => { try { return readFileSync(join(run, 'NEEDS-panel-1-rt.md'), 'utf8').split('\n')[0]; } catch { return null; } })();
-  assert.deepEqual({ exit: p.status, line: /PAUSED: stage "panel-1-rt" got a sign-off table whose rows could not be matched to the criteria; it needs a repair \(only a row's criterion text may change\)\./.test(p.stdout), needs }, { exit: 3, line: true, needs: '# Repair needed: panel-1-rt (a sign-off table)' }, p.stdout.slice(-600));
+  // CHANGED ACCEPTED TEST (0.8.5): OLD: every pause needs an edit. NEW: an ambiguous label must remain unchanged.
+  assert.deepEqual({ exit: p.status, line: /PAUSED: stage "panel-1-rt" got a sign-off table whose rows could not be matched to the criteria\. Keep an ambiguous label unchanged\./.test(p.stdout), needs }, { exit: 3, line: true, needs: '# Repair needed: panel-1-rt (a sign-off table)' }, p.stdout.slice(-600));
 });
 
 // 4 Nov 2026 (C&C's review of unit 6): the hand path is as narrow as the MCP tool. G4's pause flags rows 1 and 3 (row 1 holds criterion 2's exact text, so criterion 2 has its row); a reply written by hand that sets row 2's
@@ -224,4 +225,32 @@ test('restoring an old numbered row does not make a contradiction authoritative 
     assert.equal(readFileSync(join(dir, 'originals', LABEL + '.1.md'), 'utf8'), original);
     assert.equal(readFileSync(join(dir, LABEL + '.usage.json'), 'utf8'), usage);
   }
+});
+
+test('a short row after reordering remains unresolved through interruption, decline and replay', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'reordered-pause-'));
+  const original = JSON.stringify({ ...EXACT, criteria: [row('C2'), row('The plan states'), row('C3')] });
+  await withStub(() => original, async calls => {
+    const first = await sitting(dir);
+    assert.ok(first instanceof ExternalPause);
+    assert.ok(first.system.includes('Use each listed ID exactly once'));
+    pauseOnDisk(dir, first);
+    const paid = readFileSync(join(dir, LABEL + '.usage.json'), 'utf8');
+    const cache = makeStageCache({ dir, fingerprint: FP });
+    assert.throws(() => cache.get(LABEL, 'another draft'), /saved question/);
+    assert.throws(() => cache.awaitingRepair(LABEL, 'another review'), /saved question/);
+    const again = await sitting(dir);
+    assert.equal(again.promptHash, first.promptHash);
+    assert.equal(again.repair.original, original);
+    writeFileSync(join(dir, LABEL + '.md'), original);
+    for (let i = 0; i < 2; i++) {
+      const ended = await sitting(dir);
+      assert.equal(ended.passed, false);
+      assert.deepEqual(ended.signoffTableGaps[0].criterion_ids, ['C1']);
+      assert.ok(ended.panelVerdicts.every(v => v.verdict !== 'signed_off'));
+      assert.equal(calls.length, 1);
+      assert.equal(readFileSync(join(dir, LABEL + '.usage.json'), 'utf8'), paid);
+      assert.equal(readFileSync(join(dir, 'originals', LABEL + '.1.md'), 'utf8'), original);
+    }
+  });
 });

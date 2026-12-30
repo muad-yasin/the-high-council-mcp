@@ -8,6 +8,7 @@ import { checkPilotFolder } from './pilot-control.js';
 import { checkReviewAccess, checkedSource, handoffAt, retireHandoff } from './delivery-files.js';
 import { grantStatus } from './route-budget.js';
 import { checkPaths, pathOf, selectedParts, materials } from './reviewed-paths.js';
+import { checkAdvice, checkRendered, checkRequirements, requirementId, RequiredChecksError } from './required-checks.js';
 import { criterionIndexOf } from './criteria-ledger.js';
 import { checkThinContract } from './thin-contract-check.js';
 import { sha256Of } from './thin-contract.js';
@@ -43,7 +44,9 @@ function source(dir, context, record) {
     scope: record.route.scope, thin: report.thin_contract.sha256, signed: signed.sha256,
     requiresBuild: scope.requiresBuild,
     criteria: report.thin_contract.criteria_sha256, handoff: digest(handoffText) };
-  return { report, body, head, installed };
+  const required = structuredClone(scope.required);
+  head.required = requirementId(required, head, body);
+  return { report, body, head, required, installed };
 }
 
 function contractAt(dir) {
@@ -56,9 +59,10 @@ function contractAt(dir) {
 // Annotations and their applicability must themselves have been checked with
 // this exact body. Content hashes detect drift. They do not prove authorship.
 function reviewKey(dir, context, record, index) {
-  const { report, body, head } = source(dir, context, record);
+  const { report, body, head, required } = source(dir, context, record);
   need(index.requiresBuild === head.requiresBuild, 'Changed build scope');
   checkPaths(index, body, report.criteria);
+  checkRequirements(required, index, body);
   return { head, id: digest([head, index]) };
 }
 
@@ -76,12 +80,23 @@ export function bindReview(dir, context, index) {
   });
 }
 
+function compatible(index, path, decision) {
+  need(path && same(decision.use, path.use) && same(decision.defaults, path.defaults ?? {})
+    && Array.isArray(decision.declined) && new Set(decision.declined).size === decision.declined.length
+    && decision.declined.every(k => !path.options.includes(k) && index.parts.some(p => p.option === k)),
+  'Incompatible selection');
+}
+
 function current(dir, context, record, pending = null) {
   const snapshot = source(dir, context, record);
   need(snapshot.head.requiresBuild === record.review?.head.requiresBuild, 'Changed build scope');
   const review = record.review;
+  if (review && review.head.required !== snapshot.head.required) throw new RequiredChecksError('review binding');
   need(review && same(review.head, snapshot.head) && digest([review.head, review.index]) === review.id,
     'Stale or missing review');
+  checkPaths(review.index, snapshot.body, snapshot.report.criteria);
+  checkRequirements(snapshot.required, review.index, snapshot.body);
+  need(context.reviewed?.(review.id, review.head, review.index) === true, 'Changed approval');
   const event = review.history.at(-1);
   if (record.source) {
     const active = context.activeSelection?.(review.id);
@@ -89,8 +104,7 @@ function current(dir, context, record, pending = null) {
     // approved holder may confirm this exact next receipt. This cannot
     // select work, restore an old grant or enable the builder.
     const interrupted = pending && event?.hash === digest(pending) && active === event.decision.previous;
-    need(context.reviewed?.(review.id, review.head, review.index) === true
-      && (active === (event?.hash ?? null) || interrupted), 'Changed approval');
+    need(active === (event?.hash ?? null) || interrupted, 'Changed approval');
     for (const [i, row] of review.history.entries()) {
       need(row.hash === digest(row.decision) && row.decision.previous === (review.history[i - 1]?.hash ?? null)
         && row.decision.review === review.id && row.decision.run === record.route.run, 'Damaged choice history');
@@ -98,6 +112,7 @@ function current(dir, context, record, pending = null) {
   }
   if (event) need(event.hash === digest(event.decision) && event.decision.review === review.id
     && context.confirmed?.(event.decision) === true, 'Unverified selection');
+  if (event) compatible(review.index, pathOf(review.index, event.decision.path), event.decision);
   return { ...snapshot, review, event, contract: contractAt(dir) };
 }
 
@@ -123,10 +138,7 @@ export function choosePath(dir, context, decision) {
     need(typeof decision.reason === 'string' && decision.reason.trim() && typeof decision.proof === 'string'
       && decision.proof.trim() && !review.history.some(e => e.decision.proof === decision.proof)
       && context.confirmed?.(decision) === true, 'Unverified owner decision');
-    need(same(decision.use, path.use) && same(decision.defaults, path.defaults ?? {})
-      && Array.isArray(decision.declined) && new Set(decision.declined).size === decision.declined.length
-      && decision.declined.every(k => !path.options.includes(k) && review.index.parts.some(p => p.option === k)),
-      'Incompatible selection');
+    compatible(review.index, path, decision);
     retireHandoff(dir, record);
     review.history.push({ decision, hash });
     return hash;
@@ -142,9 +154,13 @@ function validCopy(view, copy, criteria) {
   need(!errors.length && copy === view.handoff, 'Inconsistent handoff');
 }
 
-function checkWorkCopy(view, { handoff, contract }) {
+function checkWorkCopy(view, copy) {
+  const { handoff, contract } = copy;
   need(view.handoff && view.contract, 'No builder work');
   validCopy(view, handoff, view.criteria);
+  for (const key of ['work', 'draft', 'defaults', 'declined', 'choice', 'criteria', 'criteriaIds', 'checks']) {
+    need(!Object.hasOwn(copy, key) || same(copy[key], view[key]), 'Inconsistent selected material');
+  }
   const lint = lintContractDraft(contract, { criteriaIds: view.criteriaIds });
   need(lint.ok && same(lint.obligations, view.contract.obligations), 'Inconsistent obligations');
 }
@@ -178,7 +194,7 @@ function coversStanding(index, path, open, criteria) {
 // Every destination starts here. The owner sees a reason even when there is
 // no handoff. No status, signed body or locked contract is rewritten.
 export function resolveWork(dir, context, record, { preparing = false } = {}) {
-  const { report, review, event, contract, installed } = current(dir, context, record);
+  const { report, review, event, contract, installed, required } = current(dir, context, record);
   const { index, head } = review;
   const decision = event?.decision;
   const path = decision && pathOf(index, decision.path);
@@ -204,6 +220,7 @@ export function resolveWork(dir, context, record, { preparing = false } = {}) {
       checks: path.proof.map(id => index.examples.find(t => t.id === id)),
       ...(open.length && { standing: path.standing }) };
     if (path.missing?.length) return stop('needs_evidence', 'advice');
+    checkAdvice(required, path, advice);
     return { ...base, status: null, gap: 'no_build', advice };
   }
   if (!same(contract, event.locked ?? decision.contract)) return stop('blocked', 'contract_changed');
@@ -217,6 +234,7 @@ export function resolveWork(dir, context, record, { preparing = false } = {}) {
   const { criteria, criteria_kinds: kinds, thin_contract: thin } = report;
   const criteriaIds = criteria.map((_, i) => 'C' + (i + 1));
   const { draft, text, contract: proposed } = materials(parts, path.defaults, status, ref);
+  checkRendered(required, path, { draft, text, contract: proposed });
   const handoff = text + '\n' + lockBlock(criteria, { runId: ref.run, checks: checksOf(criteria, kinds) });
   const result = { ...base, construction: true, status, gap: path.kind === 'subset' ? 'undecided' : null,
     work: path.use, defaults: path.defaults, criteria, criteriaIds, checks: thin.checks_sha256,
@@ -266,11 +284,14 @@ export function selectedInputs(dir, context, reference) {
   if (!view.construction) return { status: view.status, gap: view.gap, ref: view.ref };
   const { criteria, draft, handoff } = view;
   const request = view.work.join(', ');
-  return {
+  const prompts = {
     ref: view.ref,
     handoff: selectedPrompt(view),
     contract: contractDraftPrompt({ provider: 'mock', request, draft, criteria, handoff }),
   };
+  need(prompts.contract.ok && [prompts.handoff, prompts.contract].every(p => p.user.includes(draft)),
+    'Inconsistent selected material');
+  return prompts;
 }
 
 export function verifySelected(dir, context, copy) {

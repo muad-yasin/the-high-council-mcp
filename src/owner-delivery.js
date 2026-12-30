@@ -7,6 +7,7 @@ import { routeMismatch } from './stale-guard.js';
 import { proposalProgress } from './run-state.js';
 import { reviewPair } from './creative-evidence.js';
 import { resolveWork } from './selected-work.js';
+import { RequiredChecksError } from './required-checks.js';
 import { compareChoices } from './choice-comparison.js';
 import { proceedings, partialProceedings } from './owner-provenance.js';
 import { PARTIAL_BOARD_FILE } from './report-shape.js';
@@ -260,6 +261,8 @@ export function reopenDelivery(dir, context, pair = null) {
       } catch { /* Missing or unsafe history must never hide an outstanding attempt. */ }
       return result;
     }
-    try { return snapshot(dir, context, record, pair); } catch { return minimal('verify_record'); }
+    try { return snapshot(dir, context, record, pair); } catch (error) {
+      return minimal(error instanceof RequiredChecksError ? 'verify_required_checks' : 'verify_record');
+    }
   });
 }

@@ -32,7 +32,7 @@ import { checkClaimStaleness } from '../peer-claim.js';
 import { submitStageAnswer, stageBundleRefusal, duplicateReadsNote } from '../stage-submission.js';
 import { repairReply } from '../repair-reply.js';
 import { publicationIssue, retryKind } from '../submission-recovery.js';
-import { repairMarkerOf } from '../near-json.js';
+import { originalOf, repairMarkerOf, tableOptions } from '../near-json.js';
 import { declaredAnswerer, askedForOfNeeds } from '../answered-by.js';
 import { readUsdLimit, limitSource, shown as shownValue } from './usd-limit.js';
 import { fragment, claimComposed } from '../return-path.js';
@@ -47,7 +47,7 @@ import { applyEnvFile, envFileValues, conflictSentence, envFilePathFor, MONEY_NA
 import { waitForProgress as waitForProgressWith } from './progress-wait.js';
 import { inFlightReservations } from '../spend-reservations.js';
 import { isGateId, SIDE_FOLDER_NAME, deriveRunStatus, awaitingUserCap, awaitingUserCaps, awaitingExcerptApproval, awaitingExcerptResume, excerptSwitchForSubmit, runResumability, waitingStage, waitingStages, isRunAlive, SPAWN_FILE, finishedRunState, artifactsBlocked, ARTIFACTS_BLOCKED_FILE, RUN_FOLDER } from '../run-status.js';
-import { lockHolder, LOCK_FILE } from '../run-lock.js';
+import { lockHolder, LOCK_FILE, RunLockedError } from '../run-lock.js';
 import { hasRoute } from '../route-store.js';
 import { currentStageSession } from '../stage-client.js';
 import { offerStageTools } from './stage-session.js';
@@ -909,10 +909,12 @@ server.tool('external_prompt', 'When a run is paused at an external seat: the ex
   const claimWarning = checkClaimStaleness(dir, label);
   // 3 Nov 2026 (unit 6 of the reply-repair tool): a stage that waits for a REPAIR of its seat's paid reply is answered with repair_reply, never submit_stage (which refuses it); `repair` names the pause's kind. The words are A-DRAFT.
   // The kind comes from a run-folder file (project-writable), so only the two kinds THC writes are returned; anything else reads 'unreadable'.
-  const markedKind = existsSync(join(dir, `${label}.repair.json`)) ? (repairMarkerOf(dir, label)?.kind ?? null) : undefined;
+  const marked = existsSync(join(dir, `${label}.repair.json`)) ? repairMarkerOf(dir, label) : undefined;
+  const markedKind = marked === undefined ? undefined : (marked?.kind ?? null);
+  const expand = markedKind === 'table_rows' ? tableOptions(originalOf(dir, marked), marked).expand : [];
   const repair = markedKind === undefined ? null : markedKind === 'table_rows' || markedKind === 'near_json' || markedKind === 'id_slip' ? markedKind : 'unreadable';
   const answerWith = !repair ? `submit_stage(run, "${label}", <text>)`
-    : repair === 'table_rows' ? `repair_reply(run, "${label}", restore_rows: [<row numbers>]) or repair_reply(run, "${label}", decline: true)`
+    : repair === 'table_rows' ? (expand.length ? `repair_reply(run, "${label}", restore_rows: [${expand.join(', ')}]) or ` : '') + `repair_reply(run, "${label}", decline: true)`
     : repair === 'id_slip' ? `repair_reply(run, "${label}", ids: [{ from: "<id>", to: "<id>" }]) or repair_reply(run, "${label}", decline: true)`
     : `repair_reply(run, "${label}", text: <the reply with its JSON fixed>) or repair_reply(run, "${label}", decline: true)`;
   return text({ run, stage: label, prompt: page ? page.text : prompt, ...(page ? { part: page.part, parts: page.parts, total_chars: page.total_chars } : {}), answerWith, ...(repair ? { repair } : {}), waiting: all, ...(check.ok ? {} : { integrity_warning: check.warning }), claim: claimWarning || { type: 'none' } });
@@ -989,7 +991,16 @@ server.tool('submit_stage', 'Write the answer for an external stage into the run
   const runMeta = readRunJson(dir, 'run.json');
   const chainConfig = runMeta ? chainConfigFor(runMeta.chain, runMeta) : null;
   let submitted;
-  try { submitted = submitStageAnswer(dir, stage, content, { claimedBy: claimed_by, chainConfig, declaredAnswer: declaredAnswerer({ clientInfo: server.server.getClientVersion?.(), model: answered_model }), sessionReads: session_reads, excerptAnswers: excerpt_answers, excerptSwitch: excerptSwitchForSubmit, workDir: work }); } catch (e) { return text({ error: e.message }); }
+  try {
+    submitted = submitStageAnswer(dir, stage, content, { claimedBy: claimed_by, chainConfig, declaredAnswer: declaredAnswerer({ clientInfo: server.server.getClientVersion?.(), model: answered_model }), sessionReads: session_reads, excerptAnswers: excerpt_answers, excerptSwitch: excerptSwitchForSubmit, workDir: work });
+  } catch (e) {
+    // Submission can meet the run lock before it writes anything. Report
+    // the holder seen at refusal, even if the lock has since changed.
+    if (e instanceof RunLockedError && e.holder && e.lockPath === join(dir, LOCK_FILE)) {
+      return text(lockedRunAnswer(run, e.holder));
+    }
+    return text({ error: e.message });
+  }
   const { warnings, writtenFile, isDuplicate } = submitted;
   if (submitted.acknowledged) return text({ written: stage + '.md', words: words(content), resumed: false,
     note: 'The exact answer is already saved. Check run_status and use resume_run if still paused.' });
@@ -1013,7 +1024,7 @@ server.tool('submit_stage', 'Write the answer for an external stage into the run
 // 3 Nov 2026 (owner's pick "Auto + handler tool"; heading "THE REPAIR TOOL'S SHAPE ..." in the detail file): the handler's repair of a stage that waits for a REPAIR of its seat's paid reply (src/near-json.js). The work and every
 // check are src/repair-reply.js; here: the run folder check (no link anywhere in it, runRefusal), then the resume exactly as submit_stage does (a tree member is resumed by its tree; the run resumes once no stage is left
 // waiting). It never touches the paid usage record. The description, the argument texts and the refusals are A-DRAFT (Review/WORDING_0.8.4.md, REPLY REPAIR).
-server.tool('repair_reply', 'For a run paused for a REPAIR (external_prompt shows `repair` with its kind): a seat\'s paid reply could not be read, and THC asks for it to be repaired, never rewritten. Give exactly one of: text, the same reply with only its JSON punctuation fixed (kind near_json; THC takes it only if every word is the same, in the same order); restore_rows, the numbers of the rows the pause flagged (the rows whose words did not fit the criterion at their position), whose criterion text THC sets to the exact text of the criterion at that row\'s position (kind table_rows; nothing else in the reply changes, a row the seat did not write is never added, and no criterion gets two rows); ids, pairs { from, to } from the request, each an objection id the seat wrote one character off and the id it was shown (kind id_slip; nothing else in the reply changes); or decline: true, which puts the original reply back unchanged, so the stage is read as it would be without a repair. THC writes the repaired reply, keeps the original in the run folder, and resumes the run once no stage is left waiting. A stage is repaired once.', { run: z.string(), stage: STAGE_LABEL, text: z.string().optional().describe('the seat\'s reply with its JSON fixed and no word changed (kind near_json only)'), restore_rows: z.array(z.number().int()).max(200).optional().describe('the row numbers the pause flagged, from 1 (kind table_rows only)'), ids: z.array(z.object({ from: z.string().max(64), to: z.string().max(64) })).max(200).optional().describe('pairs { from, to } as the request names them (kind id_slip only)'), decline: z.boolean().optional().describe('true to put the original reply back unchanged') }, async ({ run, stage, text: replyText, restore_rows, ids, decline }) => {
+server.tool('repair_reply', 'For a run paused for a REPAIR (external_prompt shows `repair` with its kind): a seat\'s paid reply could not be read, and THC asks for it to be repaired, never rewritten. Give exactly one of: text, the same reply with only its JSON punctuation fixed (kind near_json; THC takes it only if every word is the same, in the same order); restore_rows, the flagged row numbers where each label already identifies the criterion at its position (kind table_rows, expand only that label to the exact sentence and decline any ambiguous or contradictory label), ids, pairs { from, to } from the request, each an objection id the seat wrote one character off and the id it was shown (kind id_slip; nothing else in the reply changes); or decline: true, which puts the original reply back unchanged, so the stage is read as it would be without a repair. THC writes the repaired reply, keeps the original in the run folder, and resumes the run once no stage is left waiting. A stage is repaired once.', { run: z.string(), stage: STAGE_LABEL, text: z.string().optional().describe('the seat\'s reply with its JSON fixed and no word changed (kind near_json only)'), restore_rows: z.array(z.number().int()).max(200).optional().describe('the row numbers the pause flagged, from 1 (kind table_rows only)'), ids: z.array(z.object({ from: z.string().max(64), to: z.string().max(64) })).max(200).optional().describe('pairs { from, to } as the request names them (kind id_slip only)'), decline: z.boolean().optional().describe('true to put the original reply back unchanged') }, async ({ run, stage, text: replyText, restore_rows, ids, decline }) => {
   { const bad = retryRefusal(run, 'repair_reply', stage); if (bad) return text({ error: bad }); }
   const dir = join(runsDir, run);
   const done = repairReply(dir, stage, { text: replyText, restoreRows: restore_rows, ids, decline });
@@ -1065,6 +1076,23 @@ function runHasPaidSeat(meta) {
   try { return chainIsPaid(resolved); } catch { return false; }
 }
 
+function lockedRunAnswer(run, holder) {
+  // CR-RB-001 (0.8.4 F1): the lock file is project-writable, so what it says (pid, host, time) travels in its own field, `lock_holder`, which untrusted.js names; the sentence is the server's own and echoes none of it.
+  // A-DRAFT: the three sentences. A lock from another computer is never judged stale from here and run_status does not count a lock from another computer, so that sentence does not send the agent to poll; deleting a lock is a person's decision, and this answer deletes nothing.
+  const lockPath = join(runsDir, run, LOCK_FILE);
+  // A contested takeover may have no holder left to read. A placeholder
+  // or a missing host is not evidence that a different computer owns it.
+  const unknown = holder.unreadable || typeof holder.host !== 'string'
+    || !holder.host.trim() || holder.host === '?';
+  const error = unknown
+    ? `run is held by a lock file that cannot be read (${lockPath}), so it is not known who holds it. A person checks that file and decides whether it can be deleted. This answer deletes nothing.`
+    : holder.host === hostname()
+      ? `run is already running (a live process on this computer holds ${lockPath}; its pid and time are in lock_holder); poll run_status(run) instead of resuming it again`
+      : `run is held by a lock file from another computer (${lockPath}; what it says is in lock_holder). This server cannot check a lock from another computer, and run_status does not count one. A person checks the holder and decides whether the lock file can be deleted. This answer deletes nothing.`;
+  claimComposed('error', error);   // F3: the three sentences above are the server's own words; the lock file's path is `join(runsDir, run, LOCK_FILE)` with a regex-checked run id, and what the file says is in lock_holder
+  return { resumed: false, run, error, ...(unknown ? {} : { lock_holder: { pid: holder.pid, host: holder.host, at: holder.at } }) };
+}
+
 // H10: a relay call whose first spawn did not open a raise to answer (a refusal, a chain with no limit to raise, an older answer used first ...) answers `relayed: false`: the figure was not recorded or used, and the result never reads as if it had been.
 async function resume(run, maxUsd, opts = {}) {
   const out = await resumeOnce(run, maxUsd, opts);
@@ -1099,18 +1127,7 @@ async function resumeOnce(run, maxUsd, { dialog = null, relay = null, raise = nu
     if (isAdviceFolder(join(runsDir, run))) return { resumed: false, run, error: 'this is an advice run, which is not resumed over MCP (a resume would spend with no new preview or approval). An advice call is never continued. Nothing was spent.' };
   }
   const holder = lockHolder(join(runsDir, run));
-  if (holder) {
-    // CR-RB-001 (0.8.4 F1): the lock file is project-writable, so what it says (pid, host, time) travels in its own field, `lock_holder`, which untrusted.js names; the sentence is the server's own and echoes none of it.
-    // A-DRAFT: the three sentences. A lock from another computer is never judged stale from here and run_status does not count a lock from another computer, so that sentence does not send the agent to poll; deleting a lock is a person's decision, and this answer deletes nothing.
-    const lockPath = join(runsDir, run, LOCK_FILE);
-    const error = holder.unreadable
-      ? `run is held by a lock file that cannot be read (${lockPath}), so it is not known who holds it. A person checks that file and decides whether it can be deleted. This answer deletes nothing.`
-      : holder.host === hostname()
-        ? `run is already running (a live process on this computer holds ${lockPath}; its pid and time are in lock_holder); poll run_status(run) instead of resuming it again`
-        : `run is held by a lock file from another computer (${lockPath}; what it says is in lock_holder). This server cannot check a lock from another computer, and run_status does not count one. A person checks the holder and decides whether the lock file can be deleted. This answer deletes nothing.`;
-    claimComposed('error', error);   // F3: the three sentences above are the server's own words; the lock file's path is `join(runsDir, run, LOCK_FILE)` with a regex-checked run id, and what the file says is in lock_holder
-    return { resumed: false, run, error, ...(holder.unreadable ? {} : { lock_holder: { pid: holder.pid, host: holder.host, at: holder.at } }) };
-  }
+  if (holder) return lockedRunAnswer(run, holder);
   // 0.8.4 D10 slice 2c-3 (H17; C&C's ruling (ii)): the ONE place resume_run, submit_stage and the limit dialog's resume spawn the CLI. A run stopped at an excerpt approval (a gate of that kind with no excerpts_recorded line that stops a resume, src/gate.js excerptApprovalStops)
   // is not resumed by any tool: it is answered HERE, before the spawn and before any other work, with the state and the code, in words that name the gate and say who answers it. The CLI refuses the same resume itself
   // (exit 26): this is the plain answer, so an agent does not read a waiting run as a crash and retry. A person answers; this tool cannot.

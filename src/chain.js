@@ -104,12 +104,13 @@ import { injectCanary, shouldSampleCanary, runIdUnit, pickCanaryTarget, pickCana
 import { readerView, viewRecord, translateRefs } from './debate-order.js';
 import { markPostQuote, normQuoteTight } from './post-quotes.js';
 import { LAYER_ONE_EXCHANGE_ROUNDS, lateUngroundedWhy, exchangeObjections, readPosts, readReplies, quoteFound, outcomeOf, notePositionsOf, minorityNotesOf, signoffOf, EXCHANGE_ROUNDS } from './layer-debate.js';   // B2 (debate-084/b2): the exchange inside layer 1
-import { idSlipsOf } from './near-json.js';   // 4 Nov 2026 (unit 8): an exchange id one character off pauses for a repair
+import { idSlipsOf, objectOf } from './near-json.js';   // 4 Nov 2026 (unit 8): an exchange id one character off pauses for a repair
 import { buildAnswerBack, answerBackSummary, applyAnswers, stillOpen, changedPassages } from './answer-back.js';
 import { runSecurityReviewStage, DEFAULT_SECURITY_REVIEWER_SEAT } from './security-review.js';
 import { containerText } from './container-text.js';
 import { assertNoDeniedModels, deniedReasonsOf, DeniedModel } from './denied-models.js';
 import { promptHashOf, promptSha256Of, cacheVerdict } from './cache-integrity.js';
+import { criterionWords, withCriterionWords } from './prompts/criterion-ids.js';
 import { createWordingLedger, textHashOf, routeWords } from './stale-guard.js';   // 0.8.4 T14: a resume keeps a stage saved under THC's older wording when nothing it depends on changed
 import { earlyFinishEligible } from './early-finish-eligible.js';
 import { hasDuplicateKeys } from './json-keys.js';
@@ -693,6 +694,9 @@ export function isNearJsonReply(text) {
 function tablePause(st, seat, system, user, gap, criteria, rows) {
   if (!repairPauses || !st || st.provider === 'external' || typeof st.label !== 'string' || typeof system !== 'string' || typeof user !== 'string') return null;
   if (gap?.kind !== 'missing_rows' || !Array.isArray(criteria) || !Array.isArray(rows) || rows.length !== criteria.length) return null;
+  // A loose parse alone doesn't make a payable reply recoverable. Only
+  // pause if even the decline can be read by the repair reader.
+  if (!Array.isArray(objectOf(st.text)?.criteria)) return null;
   if (providerCutOff(st.usage)) return null;
   const hash = promptHashOf(system, user);
   if (st.promptHash && st.promptHash !== hash) return null;
@@ -1739,7 +1743,7 @@ export async function runFinalRead(config, { seats, lastReadShas, request, crite
       const list = (w31 && sortingGate ? `${clauseText}${items.length ? `\n\n${listRender({ items })}` : ''}` : (items.length && sortingGate ? `\n\n${held('layerThreeSortingItems')({ items })}` : '')) + partRule;
       // the envelope section is added LAST by withEnvelope (which issues ids, so the check does not call it): its length is taken with generous ids
       const envelope = envelopeInForce() && typeof held('verdictEnvelopeSection') === 'function' ? held('verdictEnvelopeSection')({ review_id: 'x'.repeat(32), draft_id: 'x'.repeat(32) }).length + 2 : 0;
-      return finalReadSystemFor(seatObj, config, { fencedSource, criteriaKinds: !!checks, excerptsMayBeShown }).length + (R.criticUser({ request, criteria, draft: boundedDraft(draft, endMarker), checks, endMarker }) + rulingsText + list).length + envelope + (excerptReader?.('final-read') ? excerptReader('final-read').length + 2 : 0) + (leadInOf(config, seatObj, 'panel') ? leadInOf(config, seatObj, 'panel').length + 2 : 0);   // the lead-in of the cache-shaped order is part of the prompt the room check sizes
+      return reviewSystem(finalReadSystemFor(seatObj, config, { fencedSource, criteriaKinds: !!checks, excerptsMayBeShown }), 'panel').length + (R.criticUser({ request, criteria, draft: boundedDraft(draft, endMarker), checks, endMarker }) + rulingsText + list).length + envelope + (excerptReader?.('final-read') ? excerptReader('final-read').length + 2 : 0) + (leadInOf(config, seatObj, 'panel') ? leadInOf(config, seatObj, 'panel').length + 2 : 0);   // the lead-in of the cache-shaped order is part of the prompt the room check sizes
     };
     const roomKnown = typeof seamRoom === 'number' || windowTokens !== null;
     const fits = typeof seamRoom === 'number' ? items => listRender({ items }).length <= seamRoom : items => fitsHalfWindow(windowTokens, promptCharsFor(items), sentCap);
@@ -1775,7 +1779,7 @@ export async function runFinalRead(config, { seats, lastReadShas, request, crite
         const cu = { request, criteria, draft: boundedDraft(draft, endMarker), checks, endMarker };   // 0.8.4 D38: ONE arguments object for the prompt and for the head the excerpt block follows (R.criticUserHead of the same arguments)
         env = withEnvelope(callLabel, draft, R.criticUser(cu) + rulingsText + listText + (attempt && sevGap ? `\n\n${orderNote(config, seatObj, R.severityReaskNote(sevGap))}` : ''));   // the rulings in force, as the dispute stage shows them: a seat is not asked to re-argue what the handler already ruled
         envUsed = env.expect;
-        askedPrompt = judgePrompt({ config, seat: seatObj, kind: 'panel', compose: () => finalReadSystemFor(seatObj, config, { fencedSource, criteriaKinds: !!checks, excerptsMayBeShown }), user: env.user, head: R.criticUserHead(cu), headArgs: cu, endMarker: endMarker });   // cache part (b)1: as the panel's
+        askedPrompt = judgePrompt({ config, seat: seatObj, kind: 'panel', compose: () => reviewSystem(finalReadSystemFor(seatObj, config, { fencedSource, criteriaKinds: !!checks, excerptsMayBeShown }), 'panel'), user: env.user, head: R.criticUserHead(cu), headArgs: cu, endMarker: endMarker });   // cache part (b)1: as the panel's
         cs = record(await invoke(keepSeatKey(seat0, { ...seat0, maxTokens: cap }), {
           system: askedPrompt.system,
           user: askedPrompt.user,
@@ -1854,7 +1858,7 @@ export async function runFinalRead(config, { seats, lastReadShas, request, crite
           const cu = { request, criteria, draft: boundedDraft(draft, endMarker), checks, endMarker };   // 0.8.4 D38: ONE arguments object for the prompt and for the head the excerpt block follows (R.criticUserHead of the same arguments)
           const env = withEnvelope(callLabel, draft, R.criticUser(cu) + rulingsText + partText(p));
           const envUsed = env.expect; envP = envUsed;
-          const laidP = judgePrompt({ config, seat: seatObj, kind: 'panel', compose: () => finalReadSystemFor(seatObj, config, { fencedSource, criteriaKinds: !!checks, excerptsMayBeShown }), user: env.user, head: R.criticUserHead(cu), headArgs: cu, endMarker: endMarker });   // cache part (b)1: as the first call's
+          const laidP = judgePrompt({ config, seat: seatObj, kind: 'panel', compose: () => reviewSystem(finalReadSystemFor(seatObj, config, { fencedSource, criteriaKinds: !!checks, excerptsMayBeShown }), 'panel'), user: env.user, head: R.criticUserHead(cu), headArgs: cu, endMarker: endMarker });   // cache part (b)1: as the first call's
           const cs = record(await invoke(keepSeatKey(seat0, { ...seat0, maxTokens: capP }), { system: laidP.system, user: laidP.user, blockAfter: laidP.head ?? R.criticUserHead(cu), ...(laidP.laid ? { cacheHead: laidP.head, shownSystem: laidP.shownSystem } : {}), log, label: callLabel, judge: true }));
           csP = cs;
           // W42: in a later part the seat signs nothing and raises nothing, so the reply is read for its `sorting` ALONE (after the envelope check): a verdict, an unrated objection or a missing table cannot make the part unreadable.
@@ -1919,6 +1923,7 @@ export function renderDisputeReviewBoard(dispute) {
 // Per-run cache, set by the CLI: get(label) -> { text, usage, usd, ... } or null.
 const emptyStageCache = Object.freeze({ get: () => null });
 let cache = emptyStageCache;
+const reviewSystem = (text, kind) => cache.legacyReview ? text : withCriterionWords(text, kind);
 export function setCache(c) { cache = c || emptyStageCache; }
 // 0.8.4 D38 (option I): the reader invoke() asks for the excerpt block of a call (label -> text, '' = none); set by runChain for a run that has recorded excerpts, restored when it returns. invoke() holds no excerpt state.
 let excerptReader = null;
@@ -3939,7 +3944,8 @@ async function runChainStages({ runRevision, request: requestIn, config, draft: 
   //    describe the request rather than rationalising whatever got built.
   const session = proposalSession.getStore();
   const rulingRole = session?.review.role ?? held;
-  const judgeWords = session?.review.judge ?? (text => text);
+  const judgeWords = session?.review.judge ?? reviewSystem;
+  const criterionReminder = session?.review.reminder ?? (cache.legacyReview ? null : criterionWords.reminder);
   const front = session && await session.collect(invoke, log);
   let criteria = takeCriteria(front ? front.criteria : config.criteria);
   // Resume-cache audit #2: criteria handed in (a chain's fixed list, or --from-run's) skipped both
@@ -5438,7 +5444,7 @@ async function runChainStages({ runRevision, request: requestIn, config, draft: 
         const sevNote = severityGap && isReask ? R.severityReaskNote(severityGap) : null;
         const signoffNote = signoffRefused && isReask ? held('signoffRefusedReaskNote')?.() : null;   // 0.8.4 S6 (G7): the note of the top-layer judge whose "no" left nothing standing
         const note = n => orderNote(config, seat, n);   // cache part (b)1: with the cache-shaped order live, the harness's own notes name the instructions of the call, not the system prompt (never the quoted peer evidence)
-        const text = [note(table), note(answers), answers ? peerText : null, note(envNote), note(sevNote), note(signoffNote), isReask && (table || signoffNote) ? session?.review.reminder : null].filter(Boolean).join('\n\n');
+        const text = [note(table), note(answers), answers ? peerText : null, note(envNote), note(sevNote), note(signoffNote), isReask && (table || signoffNote) ? criterionReminder : null].filter(Boolean).join('\n\n');
         // An external seat is also told how to answer (externalReaskNote) when the envelope note is the only held note: it has to know what to paste, not only what was missing.
         return text ? `\n\n${text}${envNote || sevNote || signoffNote ? externalReaskNote(seat, tag) : ''}` : externalReaskNote(seat, tag);
       };
@@ -7535,7 +7541,7 @@ async function runChainStages({ runRevision, request: requestIn, config, draft: 
         const cu = { request, criteria, draft: boundedDraft(draft, endMarkerOn), checks, endMarker: endMarkerOn };   // 0.8.4 D38: ONE arguments object for the prompt and for the head the excerpt block follows (R.criticUserHead of the same arguments)
         const env = withEnvelope(`critique-${round}`, draft, R.criticUser(cu) + excerptNoticeNote(criticSeat, round));
         rrEnv = env.expect;
-        rrPrompt = judgePrompt({ config, seat: criticSeat, kind: 'panel', compose: () => criticPromptFor(criticSeat, open, critiqueFreedoms, config), user: env.user, head: R.criticUserHead(cu), headArgs: cu, endMarker: endMarkerOn });   // cache part (b)1: the cache-shaped order where it is live (src/cache-order.js), else exactly the old pair
+        rrPrompt = judgePrompt({ config, seat: criticSeat, kind: 'panel', compose: () => reviewSystem(criticPromptFor(criticSeat, open, critiqueFreedoms, config), 'panel'), user: env.user, head: R.criticUserHead(cu), headArgs: cu, endMarker: endMarkerOn });   // cache part (b)1: the cache-shaped order where it is live (src/cache-order.js), else exactly the old pair
         cs = record(await invoke(criticSeat, {
           system: rrPrompt.system,
           user: rrPrompt.user,
@@ -7580,7 +7586,7 @@ async function runChainStages({ runRevision, request: requestIn, config, draft: 
           const cu = { request, criteria, draft: boundedDraft(draft, endMarkerOn), checks, endMarker: endMarkerOn };   // 0.8.4 D38: ONE arguments object for the prompt and for the head the excerpt block follows (R.criticUserHead of the same arguments)
           const env = withEnvelope(`critique-${round}-retry`, draft, R.criticUser(cu) + excerptNoticeNote(criticSeat, round));
           rrEnv = env.expect;
-          rrPrompt = judgePrompt({ config, seat: criticSeat, kind: 'panel', compose: () => criticPromptFor(criticSeat, open, critiqueFreedoms, config), user: env.user, head: R.criticUserHead(cu), headArgs: cu, endMarker: endMarkerOn });
+          rrPrompt = judgePrompt({ config, seat: criticSeat, kind: 'panel', compose: () => reviewSystem(criticPromptFor(criticSeat, open, critiqueFreedoms, config), 'panel'), user: env.user, head: R.criticUserHead(cu), headArgs: cu, endMarker: endMarkerOn });
           cs = record(await invoke(keepSeatKey(criticSeat, { ...criticSeat, maxTokens: biggerCap }), {
             system: rrPrompt.system,
             user: rrPrompt.user,
@@ -7614,7 +7620,7 @@ async function runChainStages({ runRevision, request: requestIn, config, draft: 
           const cu = { request, criteria, draft: boundedDraft(draft, endMarkerOn), checks, answeredQuestion, endMarker: endMarkerOn };   // 0.8.4 D38: ONE arguments object for the prompt and for the head the excerpt block follows (R.criticUserHead of the same arguments)
           const env = withEnvelope(`critique-${round}-answered`, draft, R.criticUser(cu) + excerptNoticeNote(criticSeat, round));
           rrEnv = env.expect;
-          rrPrompt = judgePrompt({ config, seat: criticSeat, kind: 'panel', compose: () => criticPromptFor(criticSeat, open, critiqueFreedoms, config), user: env.user, head: R.criticUserHead(cu), headArgs: cu, endMarker: endMarkerOn });
+          rrPrompt = judgePrompt({ config, seat: criticSeat, kind: 'panel', compose: () => reviewSystem(criticPromptFor(criticSeat, open, critiqueFreedoms, config), 'panel'), user: env.user, head: R.criticUserHead(cu), headArgs: cu, endMarker: endMarkerOn });
           cs = record(await invoke(criticSeat, { system: rrPrompt.system, user: rrPrompt.user, blockAfter: rrPrompt.head ?? R.criticUserHead(cu), ...(rrPrompt.laid ? { cacheHead: rrPrompt.head, shownSystem: rrPrompt.shownSystem } : {}), log, label: `critique-${round}-answered` }));
           parsed = parseJson(cs.text, { verdict: true, ...(rrEnv ? { expect: rrEnv } : {}) });
         } catch (err) {
@@ -7937,7 +7943,7 @@ async function runChainStages({ runRevision, request: requestIn, config, draft: 
     }
     log(`\nStage: ending exchange (${exchangeTriggerWords(trigger)}: ${todo.length} objection(s) of layer ${layer1} still not debated, ${judges.length} judges)`);
     const ex = await exchangeRound({ judges, request, criteria, draft, round: 'end', record, log, cacheTtl, layout: cacheOrderOn(config) ? { config, checks, endMarker: endMarkerOn } : null, jsonModeLabs: exchangeJsonModeLabs(config), declinedReasons: declinedReasonsFromDisputes(disputes), rulingsText: rulingsNote(finalPanelRound ?? 0), where: 'ending', layerOne: true, rounds: EXCHANGE_ROUNDS,
-      personaSystem: (kind, seat, again) => judgeWords((kind === 'debate' ? layerDebateSystemFor : layerReplySystemFor)(config, seat, again, { ending: true })), severity: severityOn, ending: { post: (seat, again) => lastRoundPostSystem(config, seat, again), reply: (seat, again) => lastRoundReplySystem(config, seat, again) } });
+      personaSystem: (kind, seat, again) => judgeWords((kind === 'debate' ? layerDebateSystemFor : layerReplySystemFor)(config, seat, again, { ending: true }), kind), severity: severityOn, ending: { post: (seat, again) => reviewSystem(lastRoundPostSystem(config, seat, again), 'debate'), reply: (seat, again) => lastRoundReplySystem(config, seat, again) } });
     const gone = new Set(ex.rows.filter(r => r.outcome === 'withdrawn_argued').map(r => `${r.raised_by}\u0000${r.id}`));
     if (sevRun) for (const r of ex.rows) if (r.outcome === 'withdrawn_argued') sevRun.withdraw(r.raised_by, r.id, 'exchange', finalPanelRound ?? 0, r.severity);   // the severity record and setFinal agree with the list
     if (sustains) for (const r of ex.rows) if (r.outcome === 'withdrawn_argued') sustains.exchange(r.raised_by, r.id, finalPanelRound ?? 0, r.reply?.text);

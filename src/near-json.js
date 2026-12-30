@@ -104,6 +104,30 @@ export function tableRowsAcceptance(original, repaired, criteria, flagged) {
   return { ok: true, changed };
 }
 
+// A current pause records missing requirements. An older pause can
+// authorize expansion of an already bound label. Neither list of numbers
+// is evidence for a vote. Check the original and the proposed result with
+// exactly the same readers used on resume, including duplicate handling.
+export function tableOptions(original, { criteria, rows } = {}) {
+  const parsed = objectOf(original);
+  const none = { unmatched: [], expand: [] };
+  if (!Array.isArray(parsed?.criteria) || !Array.isArray(criteria) || !Array.isArray(rows)) return none;
+  const bound = rowCriterionIndex(parsed, criteria);
+  const unmatched = [], expand = [];
+  const flagged = new Set(rows);
+  for (const [k, row] of parsed.criteria.entries()) {
+    if (!bound.has(row)) unmatched.push(k + 1);
+    else if (flagged.has(k + 1) && bound.get(row) === k && row.criterion !== criteria[k]
+      && typeof criteria[k] === 'string' && criterionIndexOf(criteria[k], criteria) === k) {
+      row.criterion = criteria[k];
+      expand.push(k + 1);
+    }
+  }
+  if (!expand.length) return { unmatched, expand };
+  const proposal = tableRowsAcceptance(original, JSON.stringify(parsed), criteria, rows);
+  return { unmatched, expand: proposal.ok ? proposal.changed : [] };
+}
+
 // 3 Nov 2026 (owner's pick "Auto + handler tool": a one-letter id slip goes to the handler; C&C: exchange post ids only, the relation field stays B3's D18/RU-S2-04, ships in 0.8.4): an id a judge wrote one character away
 // from an id it was shown. An id is a printable, space-free string; the slip must have the length of a shown id and differ from EXACTLY ONE shown id, in exactly one position. Anything else is not a slip (the post is
 // dropped as before): two characters off, two candidates, a hidden character, or a reply that already names the candidate (a repair there would only make a second post the reader drops).
@@ -354,11 +378,15 @@ export function releaseRepairMarker(runDir, label, options) {
 
 /** A-DRAFT (public text: what a person or a handler reads in NEEDS-<label>.md for a TABLE repair, 3 Nov 2026). Shown once at the release review. `rows`: the row numbers that did not fit their position. */
 export function tableRepairNeedsBody({ label, askedFor = null, original, refusal = null, how = '', criteria = [], rows = [] }) {
-  const which = rows.length ? `row${rows.length === 1 ? '' : 's'} ${rows.join(', ')}` : 'some rows';
-  return `# Repair needed: ${label} (a sign-off table)\n\n${askedFor ? `${askedFor} signed off` : 'A seat signed off'} with a table that has one row per criterion, in order, but the words of ${which} do not fit their criterion closely enough to be read by position. The reply was paid for.\n\n`
-    + `For each of those rows, compare the judge's words with the criterion at that row's position. If they ask the same thing, put that criterion's exact text (below) in the row's "criterion" field. If the judge's words changed what the criterion asks, leave the row as the judge wrote it. Change nothing else. To make no repair at all, write the original back unchanged: the seat is then asked again.\n\n`
-    + `THC takes the repair only if every change is a row's criterion text set to the exact text of the criterion at that row's position. A verdict, evidence, a failure or a rating is never changed.\n\n`
-    + `Answer this request BEFORE you add or change a ruling, a criterion or the draft. The repair is held to the prompt the seat was asked; if that prompt changes before the run resumes, the repair is set aside, the seat is asked again and paid again.\n\n`
+  const { unmatched, expand } = tableOptions(original, { criteria, rows });
+  const shown = [...new Set([...unmatched, ...expand])].sort((a, b) => a - b);
+  const which = shown.length ? `row${shown.length === 1 ? '' : 's'} ${shown.join(', ')}` : 'the table';
+  return `# Repair needed: ${label} (a sign-off table)\n\n${askedFor ? `${askedFor} signed off` : 'A seat signed off'} with a table that could not be matched to the approved list. Check ${which}. The reply was paid for.\n\n`
+    + `Leave the original unchanged if a label is missing, ambiguous or contradictory. Never infer the judge's intent from row order. To decline, write the original back unchanged. The table still has to pass the same checks.\n\n`
+    + (expand.length
+      ? `Only expand a flagged label that already identifies the criterion at that row's position to its exact sentence. Keep every verdict, evidence entry, failure and rating unchanged.\n\n`
+      : '')
+    + `Handle this before changing a ruling, criterion or draft. A changed request can invalidate the repair and a further call can cost money.\n\n`
     + `${refusal ? `The last repair was not taken: ${refusal}\n\n` : ''}${how}## The original reply\n\n${original}\n\n## The criteria, numbered as the seat saw them\n\n${criteria.map((c, i) => `${i + 1}. ${c}`).join('\n')}\n`;
 }
 

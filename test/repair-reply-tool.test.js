@@ -196,7 +196,14 @@ describe('a table repair with restore_rows', () => {
     const asked = verifiedBody(readFileSync(request, 'utf8'));
     assert.ok(asked.includes(previous));
     writeFileSync(request, withIntegrityFooter(asked.replace(previous, original)));
-    [answer] = (await mcp(w.work, [{ name: 'repair_reply', arguments: { run: w.id, stage: w.stage, restore_rows: [1, 2] } }])).map(payload);
+    const [directions, wrong, fixed] = (await mcp(w.work, [
+      { name: 'external_prompt', arguments: { run: w.id, stage: w.stage } },
+      { name: 'repair_reply', arguments: { run: w.id, stage: w.stage, restore_rows: [2, 2] } },
+      issue,
+    ])).map(payload);
+    assert.equal(directions.answerWith, `repair_reply(run, "${w.stage}", restore_rows: [1, 2]) or repair_reply(run, "${w.stage}", decline: true)`);
+    assert.equal(wrong.error, 'restore_rows may name only rows 1, 2, each once. Only a row that already identifies its criterion may be expanded. Nothing was written');
+    answer = fixed;
   });
   after(async () => { assert.ok(await childGone(w.dir), 'the resumed child exited'); });
 
@@ -291,20 +298,22 @@ describe('refusals on a table pause', () => {
   });
 
   test('RY-1 text on a table pause is refused', () => {
-    assert.equal(r.text.error, `"${w.stage}" waits for a repair of its sign-off table: give restore_rows (or decline: true), not text; nothing was written`);
+    assert.equal(r.text.error, `The repair of "${w.stage}" was not taken. Leave the judge's words unchanged. Give decline: true. Nothing was written`);
   });
   test('RY-2 a row the seat did not write is refused (a missing row is never filled)', () => {
     // CHANGED ACCEPTED TEST (0.8.4 apply, recorded state): OLD: `...each once: the criteria the table left without a row (a row the seat did not write...`. NEW: `...each once: a row may be restored only where its words did not fit the criterion at its position (a row the seat did not write...` in RY-2, RY-3 and RY-5 (K5). WHY: the reviewed refusal of src/repair-reply.js:60.
-    assert.equal(r.range.error, 'restore_rows may name only rows 1, 2, each once: a row may be restored only where its words did not fit the criterion at its position (a row the seat did not write is never added, and no criterion gets two rows); nothing was written');
+    assert.equal(r.range.error, `The repair of "${w.stage}" was not taken. Leave the judge's words unchanged. Give decline: true. Nothing was written`);
   });
   test('RY-3 a row named twice is refused', () => {
-    assert.equal(r.twice.error, 'restore_rows may name only rows 1, 2, each once: a row may be restored only where its words did not fit the criterion at its position (a row the seat did not write is never added, and no criterion gets two rows); nothing was written');
+    assert.equal(r.twice.error, `The repair of "${w.stage}" was not taken. Leave the judge's words unchanged. Give decline: true. Nothing was written`);
   });
   test('RY-5 a row the pause did not flag is refused: its criterion already has a row, so it never gets a second one', () => {
-    assert.equal(r.unflagged.error, 'restore_rows may name only rows 1, 2, each once: a row may be restored only where its words did not fit the criterion at its position (a row the seat did not write is never added, and no criterion gets two rows); nothing was written');
+    assert.equal(r.unflagged.error, `The repair of "${w.stage}" was not taken. Leave the judge's words unchanged. Give decline: true. Nothing was written`);
   });
-  test('RY-4 external_prompt names restore_rows for a table repair', () => {
-    assert.equal(r.prompt.answerWith, `repair_reply(run, "${w.stage}", restore_rows: [<row numbers>]) or repair_reply(run, "${w.stage}", decline: true)`);
+  // CHANGED ACCEPTED TEST (0.8.5, RY-1 to RY-5): OLD: even a fresh
+  // ambiguous table advertised expansion. NEW: only a decline is possible.
+  test('RY-4 external_prompt offers only a decline on a fresh ambiguous table', () => {
+    assert.equal(r.prompt.answerWith, `repair_reply(run, "${w.stage}", decline: true)`);
   });
 });
 

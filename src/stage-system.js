@@ -28,6 +28,7 @@ import { noteDebateBuild, noteJudgeBuild, noteTitleBuild, withoutNotes } from '.
 import { handoffPrompt } from './handoff-prompt.js';
 import { ARGUED_SYSTEM } from './argued.js';
 import { SECURITY_REVIEW_SYSTEM, SECURITY_REVIEW_LABEL } from './security-review.js';
+import { withCriterionWords } from './prompts/criterion-ids.js';
 export const labOf = seat => seat.lab || seat.provider;
 export const noQuoteMarksOn = config => config?.debate_hygiene?.noQuoteMarks === true;
 /** TAGS SHOWN (A-DRAFT): once the rating demand is in force (src/ratings-demand.js: a layered unanimous chain and the held word `ratingDemand` recorded) the writer's revise and dispute prompts say once what the number on an objection is (roles.js SEVERITY_WRITER_SENTENCE). Otherwise the system text is unchanged. */
@@ -399,5 +400,9 @@ const RULES = [
 export function systemTextsFor(label, config, seat) {
   const rule = RULES.find(([re]) => re.test(label));
   if (!rule) throw new Error(`estimateChainRows: the row "${label}" has no system-text rule (src/stage-system.js RULES): add one, so the estimate counts the text invoke() will send`);
-  return withoutNotes(() => rule[1](config, seat));   // the estimator prices a prompt; it does not send one, so it leaves no note (src/persona-record.js)
+  // Estimate the larger of the fresh and continuation prompts. The
+  // run-start layout check also needs to exercise both.
+  const texts = withoutNotes(() => rule[1](config, seat));
+  const kind = /^(?:panel|critique|final-read)-/.test(label) ? 'panel' : /^ldebate-/.test(label) ? 'debate' : null;
+  return kind ? [...texts.map(text => withCriterionWords(text, kind)), ...texts] : texts;   // the estimator prices a prompt; it does not send one, so it leaves no note (src/persona-record.js)
 }

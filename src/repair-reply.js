@@ -19,7 +19,7 @@ import { hasRoute, requireRoute } from './route-store.js';
 import { receiptRepair, receiveStage } from './stage-receipt.js';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { acceptanceFor, acceptRepair, acceptedRepairOf, objectOf, originalOf, repairMarkerOf, REPAIR_KINDS } from './near-json.js';
+import { acceptanceFor, acceptRepair, acceptedRepairOf, objectOf, originalOf, repairMarkerOf, tableOptions, REPAIR_KINDS } from './near-json.js';
 import { readRunFile } from './run-files.js';
 import { secretShapesIn } from './outbound-scan.js';
 import { credentialSentence, submissionLock } from './stage-submission.js';
@@ -28,13 +28,18 @@ import { publishAnswer } from './submission-recovery.js';
 const refuse = (code, refusal) => ({ refusal, code });
 // What each kind takes, and the words its kind refusal uses (4 Nov 2026, unit 8: the third kind; the near_json and table_rows sentences are the unit-6 ones with the given input named).
 const KIND_INPUT = { near_json: ['text', 'a reply that is almost JSON'], table_rows: ['restore_rows', 'its sign-off table'], id_slip: ['ids', 'an objection id one character off'] };
+const declineOnly = stage => refuse('not_taken', `The repair of "${stage}" was not taken. Leave the judge's words unchanged. Give decline: true. Nothing was written`);
 const kindRefusal = (stage, kind, given) => refuse('kind', `"${stage}" waits for a repair of ${KIND_INPUT[kind][1]}: give ${KIND_INPUT[kind][0]} (or decline: true), not ${given}; nothing was written`);
 
 export function repairReply(dir, stage, { text, restoreRows, ids, decline, stageContext } = {}) {
   const managed = hasRoute(dir);
   if (managed || stageContext) requireRoute(managed && stageContext, 'Requires a pinned repair');
   const given = [typeof text === 'string', Array.isArray(restoreRows), Array.isArray(ids), decline === true].filter(Boolean).length;
-  if (given !== 1) return refuse('input', 'give exactly one of text, restore_rows, ids or decline: true; nothing was written');
+  if (given !== 1) {
+    const marker = !managed && repairMarkerOf(dir, stage);
+    if (marker?.kind === 'table_rows' && !tableOptions(originalOf(dir, marker), marker).expand.length) return declineOnly(stage);
+    return refuse('input', 'give exactly one of text, restore_rows, ids or decline: true; nothing was written');
+  }
   if (managed) return repairWhileLocked(dir, stage, { text, restoreRows, ids, decline, stageContext, managed });
   let unlock;
   try { unlock = submissionLock(dir); } catch (e) { return refuse('busy', e.message); }
@@ -56,6 +61,8 @@ function repairWhileLocked(dir, stage, { text, restoreRows, ids, decline, stageC
   const original = managed ? pinned.original : originalOf(dir, marker);
   if (original === null) return refuse('original', `the original reply of "${stage}" cannot be read from originals/, so no repair can be checked against it and nothing was written`);
   const input = typeof text === 'string' ? 'text' : Array.isArray(restoreRows) ? 'restore_rows' : Array.isArray(ids) ? 'ids' : null;
+  const expand = marker.kind === 'table_rows' && input ? tableOptions(original, marker).expand : null;
+  if (expand && !expand.length) return declineOnly(stage);
   if (input && KIND_INPUT[marker.kind][0] !== input) return kindRefusal(stage, marker.kind, input);
 
   let repaired;
@@ -71,8 +78,8 @@ function repairWhileLocked(dir, stage, { text, restoreRows, ids, decline, stageC
     const max = Math.min(rows.length, criteria.length);
     const flagged = (Array.isArray(marker.rows) ? marker.rows : []).filter(n => Number.isInteger(n) && n >= 1 && n <= max);
     if (!flagged.length) return refuse('original', `the pause record of "${stage}" names no row to restore, so nothing was written`);
-    const fits = restoreRows.length > 0 && restoreRows.every(n => flagged.includes(n)) && new Set(restoreRows).size === restoreRows.length;
-    if (!fits) return refuse('rows', `restore_rows may name only ${flagged.length === 1 ? `row ${flagged[0]}, once` : `rows ${flagged.join(', ')}, each once`}: a row may be restored only where its words did not fit the criterion at its position (a row the seat did not write is never added, and no criterion gets two rows); nothing was written`);
+    const fits = restoreRows.length > 0 && restoreRows.every(n => expand.includes(n)) && new Set(restoreRows).size === restoreRows.length;
+    if (!fits) return refuse('rows', `restore_rows may name only ${expand.length === 1 ? `row ${expand[0]}, once` : `rows ${expand.join(', ')}, each once`}. Only a row that already identifies its criterion may be expanded. Nothing was written`);
     for (const n of restoreRows) {
       if (!rows[n - 1] || typeof rows[n - 1] !== 'object' || Array.isArray(rows[n - 1]) || typeof criteria[n - 1] !== 'string') return refuse('rows', `row ${n} of the seat's table is not a row THC can set a criterion text in, so nothing was written`);
       rows[n - 1].criterion = criteria[n - 1];

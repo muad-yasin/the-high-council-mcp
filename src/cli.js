@@ -115,11 +115,11 @@ import { shortExchangeOn } from './short-exchange.js';
 import { stepOk } from './ladder-steps.js';
 import { relayCommand, rulingAddCommand, rulingWithdrawCommand, retagAddCommand, routeDecideCommand, pauseCommand } from './gate-relay-cli.js';
 import { handlerRetagsOf } from './handler-retags.js';
-import { makeStageCache, writeSideStage, foldSupersededInto, endpointField } from './stage-cache.js';
+import { makeStageCache, writeSideStage, foldSupersededInto, endpointField, isReviewFormatRecord } from './stage-cache.js';
 import { foldUnreplayedInto } from './unreplayed.js';
 import { moneySectionOf } from './board-money.js';
 import { supersededSpendOf, supersededStagesOf, recordLostCharge, recordCall, costFolderProblem } from './superseded.js';
-import { idSlipRepairNeedsBody, repairNeedsBody, setAsideOriginal, tableRepairNeedsBody } from './near-json.js';
+import { idSlipRepairNeedsBody, repairNeedsBody, setAsideOriginal, tableOptions, tableRepairNeedsBody } from './near-json.js';
 import { taskHashOf, checkFrozenScope, contextHashOf, checkFrozenContext } from './scope-freeze.js';
 import { lockBlock, checkLock, checksOf } from './criteria-lock.js';
 import { costOfRun, runSpentUsd } from './spend.js';
@@ -127,6 +127,7 @@ import { withdrawalLedger } from './withdrawal-ledger.js';
 import { schemaVersionWarning } from './schema-version.js';
 import { forecastCost } from './cost-forecast.js';
 import { dryRunReport } from './dry-run.js';
+import { planningForecast, planningForecastLine } from './planning-forecast.js';
 import { callCeilingOf } from './call-ceiling.js';
 // A static import, not a dynamic one - see the comment on runMcpServer in mcp/server.js for why.
 // mcp/server.js's own self-invocation guard means this import alone never starts a server; only
@@ -1729,7 +1730,8 @@ function armSideRun(what, dir, config, fingerprint) {
   const unfinished = unfinishedSideSummary(dir, config);
   setChargeHook(c => recordLostCharge(dir, c.label, c));   // CR-1D-001: a call that fails after it was sent (billed, unreadable) or a discarded thinking attempt leaves its charge in THIS folder, as on a run and on --resume: the next sitting and --spend count it
   const unverified = [];
-  setCache(makeStageCache({ dir, lease, fingerprint, unverified }));
+  setCache(makeStageCache({ dir, lease, fingerprint, unverified,
+    reviewStarted: !!unfinished || existsSync(join(dir, 'run.json')) || existsSync(join(dir, 'verdict-envelope.json')) }));
   const envelope = sideEnvelopeFlag(dir, !!unfinished, !!held('verdictEnvelopeSection')); // E3b unit three: src/verdict-envelope.js
   setEnvelopeStore(fileEnvelopeStore(dir)); // E3b unit three: the reply-identity records of a side run live in ITS folder, beside its stage files
   setEnvelopeInForce(envelope);
@@ -3142,15 +3144,23 @@ const capsRunWide = !capsOn.length ? null : argv.includes('--max-usd') ? 'flag' 
 const capsChainRefusals = capsStartRefusals(config, capsOn, { limitUsd: capsLimitRead?.usd ?? null, limitUnreadable: capsLimitRead?.unreadable ?? null, runWide: capsRunWide });
 const startRefusals = [...(capsClass ? [capsClassRefusalEntry(capsClass, capsOn)] : []), ...capsChainRefusals, ...(zeroRet.refusal ? [{ code: 'zero_retention_refused', exit: EXIT_DEGRADABLE, sentence: zeroRet.refusal }] : [])];
 if (dryRun) refuseStray();   // T1-1: a dry run prints after the policy gate and has no refusal of its own below (the removed flags, the gate are above); a real run is checked at its folder, below
+// Keep task reads inside their existing dry-run paths, after each path's
+// refusals. The forecast never enters a quote, approval or live invocation.
+function planningPreview() {
+  const file = taskPath ? resolve(work, taskPath) : null;
+  const taskChars = file && existsSync(file) ? readFileSync(file, 'utf8').length : null;
+  const planning = resumeRun || resumeMeta || (file && taskChars === null) ? null
+    : planningForecast(quoteConfig, { taskChars, draftChars: handedDraft?.length ?? 0, typedReads: ladderTypedReads() });
+  return { taskChars, planning };
+}
 if (dryRun && argv.includes('--json')) {
   // The same dry run as one JSON document on stdout (src/dry-run.js), plus which seat lacks which
   // key. Nothing else is printed, so a caller can parse the whole output.
-  const taskFileForDry = taskPath ? resolve(work, taskPath) : null;
-  const taskChars = taskFileForDry && existsSync(taskFileForDry) ? readFileSync(taskFileForDry, 'utf8').length : null;
+  const { taskChars, planning } = planningPreview();
   console.log(JSON.stringify({ ...dryRunReport(quoteConfig, {
     fromRun, taskChars, defaultCapUsd: maxUsd ?? null, typedReads: ladderTypedReads(),
     history: forecastCost(config.name, join(work, 'runs')),
-  }), ...(policyWarnings.length ? { policyWarnings } : {}), ...(startRefusals.length ? { startRefusals } : {}), ...(zeroRet.on ? { zeroRetention: { on: true, asOf: zeroRet.asOf, source: zeroRet.source, covered: zeroRet.covered, notCovered: zeroRet.notCovered, lines: zeroRetentionLines(zeroRet), ...(zeroRet.stops.length ? { stops: zeroRet.stops } : {}) } } : {}), ...(claudeRoute !== 'anthropic' || ['key_state', 'recorded'].includes(claudeRouting.why) ? { claudeRoute: { route: claudeRoute, why: claudeRouting.why, seats: claudeRouting.routed.length, lines: [...routeLines(claudeRouting), ...sessionStopsLines(claudeRouting, config, { draft: Boolean(draftPath) }), ...resumeStopLines(claudeRouting), ...skippedRoomLines(routedSeatsWithoutWindow(everySeatOf(config)))] } } : {}) }, null, 2));
+  }), ...(planning ? { planningForecast: planning } : {}), ...(policyWarnings.length ? { policyWarnings } : {}), ...(startRefusals.length ? { startRefusals } : {}), ...(zeroRet.on ? { zeroRetention: { on: true, asOf: zeroRet.asOf, source: zeroRet.source, covered: zeroRet.covered, notCovered: zeroRet.notCovered, lines: zeroRetentionLines(zeroRet), ...(zeroRet.stops.length ? { stops: zeroRet.stops } : {}) } } : {}), ...(claudeRoute !== 'anthropic' || ['key_state', 'recorded'].includes(claudeRouting.why) ? { claudeRoute: { route: claudeRoute, why: claudeRouting.why, seats: claudeRouting.routed.length, lines: [...routeLines(claudeRouting), ...sessionStopsLines(claudeRouting, config, { draft: Boolean(draftPath) }), ...resumeStopLines(claudeRouting), ...skippedRoomLines(routedSeatsWithoutWindow(everySeatOf(config)))] } } : {}) }, null, 2));
   process.exit(0);
 }
 
@@ -3174,9 +3184,10 @@ if (dryRun) {
   // and a 30,000-token one priced the same (walked 2026-09-25). With --task, say how the task
   // compares, and reprice with it added when it is larger. Four characters per token is a rough
   // rule, not a tokenizer; the per-run cap still checks every real prompt before it is sent.
-  if (taskPath && existsSync(resolve(work, taskPath))) {
+  const { taskChars, planning } = planningPreview();
+  if (taskChars !== null) {
     const assumed = config.estimate?.promptTokens ?? DEFAULT_ESTIMATE.promptTokens;
-    const taskTokens = Math.ceil(readFileSync(resolve(work, taskPath), 'utf8').length / 4);
+    const taskTokens = Math.ceil(taskChars / 4);
     if (taskTokens > assumed) {
       const biggerConfig = { ...quoteConfig, estimate: { ...(config.estimate || DEFAULT_ESTIMATE), promptTokens: assumed + taskTokens } };
       const bigger = estimateChainRows(biggerConfig, { fromRun, typedReads: ladderTypedReads() }).reduce((sum, r) => sum + r.usd, 0);
@@ -3187,6 +3198,7 @@ if (dryRun) {
       console.log(`  Your task (roughly ${taskTokens} tokens) fits inside the ${assumed}-token prompt this estimate assumes.`);
     }
   }
+  if (planning) console.log('  ' + planningForecastLine(planning));
   // mock/external are synthetic seats that are never billed and were never
   // going to be in pricing.json - only a real provider's missing price is
   // worth telling anyone about.
@@ -3240,7 +3252,8 @@ capsArmed = capsOn.length ? capsInForce(config, capsOn) : [];
 if (resumeMeta) {
   const dir = resolve(resumeRun);
   const named = resumeMeta.caps && typeof resumeMeta.caps === 'object' && !Array.isArray(resumeMeta.caps) ? Object.keys(resumeMeta.caps) : [];
-  const verdict = capsResumeVerdict({ switchCaps: capsOn, armed: capsArmed, meta: resumeMeta, entries: capsOn.length ? readdirSync(dir, { recursive: true }) : [], consumed: named.filter(id => runCapAuthority(dir, { runId: basename(dir), capName: id }).status === 'ok') });
+  const entries = capsOn.length ? readdirSync(dir, { recursive: true }).filter(name => !isReviewFormatRecord(dir, name)) : [];
+  const verdict = capsResumeVerdict({ switchCaps: capsOn, armed: capsArmed, meta: resumeMeta, entries, consumed: named.filter(id => runCapAuthority(dir, { runId: basename(dir), capName: id }).status === 'ok') });
   if (verdict.refuse) { console.error(verdict.refuse); process.exit(2); }   // A-DRAFT sentences (src/caps.js)
 }
 
@@ -4098,7 +4111,7 @@ function stageLogged(label) {
 }
 setEnvelopeStore(fileEnvelopeStore(runDir)); // E3b: the per-call reply-identity records live beside the stage files
 setEnvelopeInForce(envelopeFlag);
-setCache(makeStageCache({ dir: runDir, lease: runLease, recoveredStages, fingerprint: cacheFingerprint, unverified: unverifiedReplays, wording: { sitting: () => sittingNo, now: () => wordingNow } })); // the cache object lives in src/stage-cache.js (one copy for the main run and both side runs)
+setCache(makeStageCache({ dir: runDir, lease: runLease, recoveredStages, reviewStarted: !!resumeMeta, fingerprint: cacheFingerprint, unverified: unverifiedReplays, wording: { sitting: () => sittingNo, now: () => wordingNow } })); // the cache object lives in src/stage-cache.js (one copy for the main run and both side runs)
 setRepairPauses(true); // 2 Nov 2026: the main run can be resumed in its own folder, so a near-JSON reply pauses for a repair (the side runs do not set this)
 // Money path #4: charges that are not stages go to disk too, so --spend and a resume count them.
 setChargeHook(c => recordLostCharge(runDir, c.label, c));
@@ -4947,8 +4960,10 @@ ${memberStopContinue(memberNotice, 'truncated')}` : `To continue: raise that sea
         const how = memberNotice
           ? `This stage belongs to a recursive-councils tree member (${memberWho(memberNotice, p.label)}). Write the repaired reply to \`${join(runDir, `${p.label}.md.partial`)}\`, rename it to \`${join(runDir, `${p.label}.md`)}\` when it is complete (never write it in place), and run, in a terminal:\n\n    ${memberResumeCommand(memberNotice, councilCommand())}\n\n`
           : `Write the repaired reply to \`${join(runDir, `${p.label}.md.partial`)}\`, rename it to \`${join(runDir, `${p.label}.md`)}\` when it is complete (the run resumes as soon as that name exists, so never write it in place), and run:\n\n    ${councilCommand()} --resume runs/${runId}\n\n`;
+        const tableHow = p.repair.kind === 'table_rows' && !tableOptions(p.repair.original, p.repair).expand.length
+          ? how.replace('Write the repaired reply', 'Write the original unchanged') : how;
         writeFileSync(need, withIntegrityFooter(p.repair.kind === 'table_rows'
-          ? tableRepairNeedsBody({ label: p.label, askedFor: p.askedFor, original: p.repair.original, refusal: p.repair.refusal, how, criteria: p.repair.criteria ?? [], rows: p.repair.rows ?? [] })
+          ? tableRepairNeedsBody({ label: p.label, askedFor: p.askedFor, original: p.repair.original, refusal: p.repair.refusal, how: tableHow, criteria: p.repair.criteria ?? [], rows: p.repair.rows ?? [] })
           : p.repair.kind === 'id_slip'   // 4 Nov 2026 (unit 8): an objection id one character off
           ? idSlipRepairNeedsBody({ label: p.label, askedFor: p.askedFor, original: p.repair.original, refusal: p.repair.refusal, how, slips: p.repair.slips ?? [], shown: p.repair.shown ?? [] })
           : repairNeedsBody({ label: p.label, askedFor: p.askedFor, original: p.repair.original, refusal: p.repair.refusal, how, system: p.repair.shownSystem ?? p.system, ...(p.repair.shownSystem ? { systemWhere: held('repairFormatWhereOrder')?.() ?? null } : {}) })));
@@ -4965,7 +4980,7 @@ ${memberStopContinue(memberNotice, 'truncated')}` : `To continue: raise that sea
     }
     if (pauses.length === 1 && err.repair) {
       log(err.repair.kind === 'table_rows'   // 3 Nov 2026: a table pause says what it is (A-DRAFT); the NEEDS file holds the request
-        ? `\nPAUSED: stage "${err.label}" got a sign-off table whose rows could not be matched to the criteria; it needs a repair (only a row's criterion text may change).`
+        ? `\nPAUSED: stage "${err.label}" got a sign-off table whose rows could not be matched to the criteria. Keep an ambiguous label unchanged.`
         : err.repair.kind === 'id_slip'   // 4 Nov 2026 (unit 8, A-DRAFT)
         ? `\nPAUSED: stage "${err.label}" got a reply that names an objection id one character off; it needs a repair (only that id may change).`
         : `\nPAUSED: stage "${err.label}" got a reply that is almost JSON; it needs a repair (no word changed).`);

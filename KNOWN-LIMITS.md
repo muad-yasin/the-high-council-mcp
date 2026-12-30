@@ -149,6 +149,7 @@
   password written in prose is not detectable. Generic shapes (a password inside a URL or an
   assignment) are checked in your inputs before the run; text the models write is checked only for
   distinctive key formats.
+- **A clean contract check cannot prove the plan is complete.** It checks the recorded material for changes. If a promised outcome was left out of the handoff and every list used to prepare it, the remaining records can agree. Compare the signed plan with an independent list of success and refusal cases before approving the work. Include conditions, exceptions and what must remain true after a failure. A numbered verdict or a matching line cannot show that someone understood the requirement or tested it.
 - **The contract record (`council contract`, `contract_read`, `contract_amend`) was checked only against mock providers and a pretend terminal.** Its drafting call was never made with a real model
   (its wording, recorded in 0.8.2, has only been read by a mock seat). The person's answer is friction, not enforcement: a shell-capable agent can open a pseudo-terminal, as
   with `council gate answer`. A contract is an agreement between a person and a build session's instructions; it does not make a build session follow it, and nothing here measures whether it helps.
