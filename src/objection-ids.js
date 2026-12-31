@@ -8,34 +8,52 @@
 // early (ticket 12). The signature below adds the quoted text, which is finer, never coarser: two rounds that match under it also match under the old (lab, criterion) signature
 // (test/objection-ids.test.js proves the implication). It can only make a stall LESS likely; it adds no early stop, and a reworded complaint about the same quote still counts as the same.
 import { createHash } from 'node:crypto';
-import { criterionIndexOf } from './criteria-ledger.js';
+import { criterionIndexOf, historicalObjectionIndex } from './criteria-ledger.js';
 
 const norm = s => String(s ?? '').toLowerCase().replace(/[`*_"'‘’“”]/g, '').replace(/\s+/g, ' ').trim();
 /** A leading list marker a judge copies from the NUMBERED criteria list ("7. The plan ...", "7) ...", "(7) ...", "7: ...") is not part of the criterion: the same criterion, with and without it, is one criterion for the id, the key and the stall signature (found 29 Okt 2026: one objection stood under five ids once a judge began numbering its criteria). Up to three digits and a following space, so "3.5 seconds" and "2024. The plan" are untouched. */
 export const stripListMarker = s => String(s ?? '').replace(/^\s*\(?\d{1,3}[.):]\s+/, '');
 /** The part of the draft an objection is about: its normalised quote, cut at 160 characters ('' when it quotes nothing, which falls back to the old, coarser key). */
-export const problemKey = f => norm(f?.quote).slice(0, 160);
+// Historical references retain their old folded key. A private, indexed
+// review must distinguish literal changes including case, spacing and units.
+const literal = s => String(s ?? '').trim();
+export const problemIdentity = s => indexed ? literal(s) : norm(s);
+export const problemKey = f => indexed ? literal(f?.quote) : norm(f?.quote).slice(0, 160);
 
 /** The criterion as the id reads it (audit fix 73-verdicts 4): trimming, case, inner spacing, quote marks and a closing full stop do not make a different criterion, so a judge that lists a sustained objection again with a drifted criterion is not given a second id. */
 /** The identity read of a criterion TEXT: the list marker, case, inner spacing, quote marks and a closing full stop do not make another criterion. The id hashes it; the two other places that compare criterion texts in src/chain.js (pickContestedCriterion, normaliseCritique) read it too. */
-export const criterionKeyOf = c => norm(stripListMarker(c)).replace(/[.;:,]+$/, '');
+// In a versioned Council the approved list is immutable for this entire
+// run. Use the same C-number as the reviewed tests. Preserve outside
+// objections under their own text, never an invented criterion.
+export function criterionKeyOf(c) {
+  if (indexed) {
+    const at = criterionIndexOf(c, ID_CRITERIA);
+    return at < 0 ? 'outside:' + literal(c) : 'C' + (at + 1);
+  }
+  return norm(stripListMarker(c)).replace(/[.;:,]+$/, '');
+}
 const criterionKey = f => criterionKeyOf(f?.criterion);
 
 // 0.8.4 S2 (RU-S2-10, C&C's repair-lane ruling): a failure whose criterion text was retyped hashes the LIST criterion it resolves to (an exact match, a unique loose match, or a leading list number that agrees with a loose match), else its own text.
 // No word of the failure changes and position never applies to failures: only the id's input does. The list is registered once per run (setIdCriteria); with none registered the id reads the typed text, as before.
 let ID_CRITERIA = null;
-export function setIdCriteria(list) { ID_CRITERIA = Array.isArray(list) && list.length ? list.filter(c => typeof c === 'string') : null; }
+let indexed = false;
+export function setIdCriteria(list, useIds = false) {
+  ID_CRITERIA = Array.isArray(list) && list.length ? list.filter(c => typeof c === 'string') : null;
+  indexed = !!ID_CRITERIA && useIds;
+}
 const LEADING_NUMBER = /^\s*(?:c|criterion\s*)?(\d{1,2})\s*[.):\-]/i;
 /** The criterion text the id reads for a typed criterion: the list criterion it resolves to, else the typed text. */
 export function resolvedCriterion(text) {
   if (!ID_CRITERIA) return text;
-  const at = criterionIndexOf(text, ID_CRITERIA);
+  const at = (indexed ? criterionIndexOf : historicalObjectionIndex)(text, ID_CRITERIA);
   if (at >= 0) return ID_CRITERIA[at];
+  if (indexed) return text;
   const lead = LEADING_NUMBER.exec(String(text ?? ''));
   if (lead) {   // a leading number that AGREES: the number names a list criterion whose words the rest of the text also names
     const n = Number(lead[1]) - 1;
     const rest = String(text).replace(LEADING_NUMBER, '').trim();
-    if (n >= 0 && n < ID_CRITERIA.length && rest && criterionIndexOf(rest, ID_CRITERIA) === n) return ID_CRITERIA[n];
+    if (n >= 0 && n < ID_CRITERIA.length && rest && historicalObjectionIndex(rest, ID_CRITERIA) === n) return ID_CRITERIA[n];
   }
   return text;
 }
@@ -45,9 +63,9 @@ export function resolvedCriterion(text) {
 const ASSIGNED = new Map();
 export const resetAssignedIds = () => ASSIGNED.clear();
 /** A run starts from an empty registry and a nested run (descending sub-runs, tree members) must not overwrite its parent's: runChain takes a snapshot on entry and restores it on exit. */
-export const snapshotIds = () => ({ criteria: ID_CRITERIA, assigned: new Map(ASSIGNED) });
-export const restoreIds = snap => { ID_CRITERIA = snap.criteria; ASSIGNED.clear(); for (const [k, v] of snap.assigned) ASSIGNED.set(k, v); };
-const assignedKey = (lab, base, f) => `${lab}\u0000${base}\u0000${norm(f?.problem)}`;
+export const snapshotIds = () => ({ criteria: ID_CRITERIA, indexed, assigned: new Map(ASSIGNED) });
+export const restoreIds = snap => { ID_CRITERIA = snap.criteria; indexed = snap.indexed; ASSIGNED.clear(); for (const [k, v] of snap.assigned) ASSIGNED.set(k, v); };
+const assignedKey = (lab, base, f) => `${lab}\u0000${base}\u0000${problemIdentity(f?.problem)}`;
 export const recordAssignedId = (lab, f, id) => { ASSIGNED.set(assignedKey(lab, baseObjectionId(lab, f), f), id); };
 
 /**
@@ -70,7 +88,7 @@ export function baseObjectionId(lab, f) {
  * problem text), so the same seat's two findings of the same criterion with different texts have different keys unless the hashes collide (then the caller suffixes `#2`, `#3`). Returns { base, problemNorm }; the text part is what tells a collision from the same finding twice.
  */
 export function lateFindingKey(lab, f) {
-  const problemNorm = norm(f?.problem);
+  const problemNorm = problemIdentity(f?.problem);
   return { base: `L-${createHash('sha256').update(`${lab}\u0000${criterionKeyOf(resolvedCriterion(f?.criterion))}\u0000${problemNorm}`).digest('hex').slice(0, 8)}`, problemNorm };
 }
 
@@ -81,7 +99,7 @@ export function objectionId(lab, f) {
 }
 
 /** The key a "first raised" map uses: lab, criterion and problem, so two defects under one criterion keep their own first round. */
-export const objectionKey = f => `${f.lab}\u0000${stripListMarker(f.criterion)}\u0000${problemKey(f)}`;
+export const objectionKey = f => `${f.lab}\u0000${indexed ? criterionKeyOf(f.criterion) : stripListMarker(f.criterion)}\u0000${problemKey(f)}`;
 
 /** What the stall rule compares round to round (sorted, so seat order never changes it). */
 export const stallSignature = failures => failures.map(objectionKey).sort().join('\n');

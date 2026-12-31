@@ -6,11 +6,11 @@ import { isPersonStop, stopIdOf } from './overseer-rounds.js';
 import { stopShaOf } from './spend-finish.js';
 import { capUsdNumber } from './cap-input.js';
 import { readSecretStop, secretGateStopId } from './secret-pause.js';
-import { RELAY_REASON, STOP_DECISION_KIND, answerStopDecisionAsSession, deferStopDecisionAsSession, listGates, readGateAnswer, requestGate, runCapAuthority, stopDecisionAnswerOf } from './gate.js';
+import { currentSecretQuote, RELAY_REASON, STOP_DECISION_KIND, answerStopDecisionAsSession, deferStopDecisionAsSession, listGates, readGateAnswer, requestGate, runCapAuthority, stopDecisionAnswerOf } from './gate.js';
 
 export { stopDecisionAnswerOf };
 export { runCapAuthority };   // 0.8.4: the one way the stop tool reads the run's limit authority (src/mcp/stop-decide.js may not import gate.js itself: test/gate-answer.test.js R2)
-export { relayedSecretAnswerOf } from './gate.js';
+export { relayedSecretAnswerOf, savedSecretChoicesMatch } from './gate.js';
 export { limitApprovedAfterGate, budgetFinishTakenFromGate, budgetFinishStandsForContinue, gateQuoteNamesHash } from './gate.js';
 export { closeStopAnswer } from './gate.js';
 export { PAUSE_CONTINUE_REFUSAL, BUDGET_CONTINUE_REFUSAL, PERSON_ONLY_STOP_REFUSAL } from './gate.js';
@@ -26,6 +26,7 @@ export function pendingStopQuote(runDir, stopId, sha256, opts = {}) {
   for (const g of [...(listGates(runDir, opts) ?? [])].reverse()) {
     if (g.status !== 'pending') continue;
     const st = readGateAnswer(runDir, g.id, opts);
+    if (typeof stopId === 'string' && stopId.startsWith('secret_pause:') && !currentSecretQuote(runDir, g.id)) continue;
     if (st.gate?.kind === STOP_DECISION_KIND && st.gate.stop?.id === stopId && (st.gate.stop?.person_only === true) === personOnlyStopOf(runDir, stopId) && st.gate.sha256 === sha256) return st.gate;
   }
   return null;

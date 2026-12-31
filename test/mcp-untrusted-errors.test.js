@@ -65,7 +65,7 @@ const ROWS = {
   submit_stage: ['logTail', 'stop', 'lock_holder', 'decision', 'decisions', 'next', 'written', 'waiting', 'waitingFor', 'warnings', 'note', 'error'],
   repair_reply: ['error', 'logTail', 'stop', 'lock_holder', 'decision', 'decisions', 'next', 'stage', 'written', 'waiting', 'note'],
   resume_run: ['logTail', 'stop', 'relayed', 'lock_holder', 'raised', 'decision', 'decisions', 'next', 'error'],
-  spend_report: ['runs', 'error'],
+  spend_report: ['runs', 'session_cost_today', 'error'],
   verdict_stats: ['chains', 'labs', 'largestPrompts', 'error'],
   metrics_report: ['consensusInducedRegression', 'error'],
   list_runs: ['files', 'budget', 'scoreboard', 'error'],

@@ -8,25 +8,27 @@
 //   (no longer written: a stale stage moves into superseded/), `handoff-from-run.usage.json` (below).
 //   Not counted: `handoff-from-run.usage.json` (a post-run call; spend.js and the tree already add it by name), anything under superseded/ (its own record), a file whose figure is unreadable (spend.js reports those
 //   as unknown figures; it is not a figure to add).
-import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { stageUsageFiles } from './stage-view.js';
 import { usdFigure } from './usd-figure.js';
 
 const NOT_A_STAGE_FILE = new Set(['handoff-from-run.usage.json']);
 
 /** [{ label, usd, reservationId }] for every unreplayed paid file in `dir`, given the report's stage rows. Never throws. */
 export function unreplayedOf(dir, stages) {
+  return unreplayedFrom(stages, stageUsageFiles(dir, { optional: true }));
+}
+
+// Also works on the stage rows already read for this spend figure.
+export function unreplayedFrom(stages, files) {
   const rows = Array.isArray(stages) ? stages : [];
   const labels = new Set(rows.map(s => s?.label).filter(l => typeof l === 'string'));
   const ids = new Set(rows.map(s => s?.reservationId).filter(i => typeof i === 'string'));
-  let names = [];
-  try { names = readdirSync(dir).filter(f => f.endsWith('.usage.json') && !NOT_A_STAGE_FILE.has(f)).sort(); } catch { return []; }
   const out = [];
-  for (const f of names) {
+  for (const f of [...files.keys()].sort()) {
+    if (NOT_A_STAGE_FILE.has(f)) continue;
     const label = f.replace(/\.usage\.json$/, '');
     if (labels.has(label)) continue;
-    let u = null;
-    try { u = JSON.parse(readFileSync(join(dir, f), 'utf8')); } catch { continue; }
+    const u = files.get(f);
     if (u === null || typeof u !== 'object' || Array.isArray(u)) continue;
     const usd = usdFigure(u.usd);
     if (!(usd > 0)) continue;

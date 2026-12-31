@@ -19,6 +19,7 @@ import * as Api from '../src/api.js';
 import { createServer } from 'node:net';
 import { installSplitRoot } from './helpers/tree-fixture.js';
 import { typeCap } from './helpers/typed-cap.js';
+import { runSpendOf } from '../src/spend.js';
 import { malformedProviderKeys } from './helpers/no-real-keys.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -252,7 +253,16 @@ test('EP-8: the side-run dry run does not read the main run\'s route decision, w
   assert.doesNotMatch(body, /\bclaudeRouting\b|\bclaudeRoute\b/, 'it reads its caller\'s decision (the `routing` argument), never the later module-level one');
   assert.match(body, /routeLines\(routing\)/);
   const calls = [...text.matchAll(/priceSideRunAndExit\('--(?:rematch|replay)', [^\n]*\);/g)].map(m => m[0]);
-  assert.equal(calls.length, 2, 'both side runs call it (CHANGED ACCEPTED, the zero-retention unit: OLD the call ended with the routing argument; NEW it ends with the routing and the zero-retention decision of the same side run. WHY: the zero-retention setting is decided on the same roster, and the pin is that the arguments are the CALLER\'S own, never a later module-level one)'); for (const c of calls) assert.match(c, /Routing, \w+Zero\);$/, c);
+  assert.equal(calls.length, 2, 'each side run prices its own roster, routing, zero-retention decision and typed reads');
+  // The dry-run cost projection now also depends on the side run's own resolved typed reads.
+  for (const kind of ['rematch', 'replay']) {
+    const own = calls.filter(c => c.startsWith(`priceSideRunAndExit('--${kind}', ${kind}Config, `));
+    assert.equal(own.length, 1, kind);
+    assert.ok(own[0].endsWith(`, ${kind}Routing, ${kind}Zero, ${kind}Settings.typedReads);`), own[0]);
+  }
+  assert.match(body, /zeroRetentionLines\(zero \?\? \{\}\)/);
+  assert.match(body, /printChainRows\(config, \{ typedReads \}\)/);
+  assert.match(body, /unfinishedSideSummary\(sideDir, config, typedReads\)/);
 });
 
 // ============ THE SESSION ROUTE at each entry point (0.8.4 session switch; Helper A, Agent B) ============
@@ -368,11 +378,11 @@ test('EP-13: the missing-key sentence of the Anthropic key names the session rou
 });
 
 test('EP-14 (THE MONEY ROW, the move away): a session run that started with no limit and is resumed with `--claude-route anthropic` typed asks for the limit first (exit 21, no reservation, no usage file, no call); only once the limit is typed does it go to the API', () => {
-  // FIX 1 of the unit review (C&C: a session run leaves session only by a route typed at that resume, "cap asked first"). The CLI child gets a preload that replaces fetch with a recorder that refuses the connection (nothing is sent anywhere; a refused connection is the one failure that proves nothing was billed), so "goes to the API" is read from the recorded url, never from the network.
+  // FIX 1 of the unit review (C&C: a session run leaves session only by a route typed at that resume, "cap asked first"). The CLI child gets a preload that replaces fetch with a recorder that refuses the connection (nothing is sent anywhere; the connect-stage syscall proves the failure came before a send), so "goes to the API" is read from the recorded url, never from the network.
   const dir = sessionWork(); const calls = join(dir, 'api-calls.log'); const preload = join(dir, 'fetch-recorder.mjs');
   // its own chain: ONE direct Claude seat (the builder, small cap, so the worst case the limit is checked against is cents and the typed 5 covers it) and mock judges
   writeFileSync(join(dir, 'chains', 'sess-one.json'), JSON.stringify(sessionChain('sess-one', { builder: { provider: 'anthropic', model: 'claude-haiku-5-5', maxTokens: 2000, lab: 'haiku5.5', extra: { output_config: { effort: 'high' } } }, critics: [MOCK_JUDGE] })));
-  writeFileSync(preload, `import { appendFileSync } from 'node:fs';\nglobalThis.fetch = async (url) => { appendFileSync(${JSON.stringify(calls)}, String(url) + '\\n'); throw Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:9'), { code: 'ECONNREFUSED' }) }); };\n`);
+  writeFileSync(preload, `import { appendFileSync } from 'node:fs';\nglobalThis.fetch = async (url) => { appendFileSync(${JSON.stringify(calls)}, String(url) + '\\n'); throw Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:9'), { code: 'ECONNREFUSED', syscall: 'connect' }) }); };\n`);
   const env = { ...KEYS.anthropic, NODE_OPTIONS: `--import=${preload}` };
   const RUN = '2026-11-10T11-00-03-000Z'; const rd = join(dir, 'runs', RUN);
   const first = run(dir, ['--chain', 'sess-one', '--task', 'tasks/x.md', '--run-id', RUN, '--claude-route', 'session'], env);
@@ -392,4 +402,7 @@ test('EP-14 (THE MONEY ROW, the move away): a session run that started with no l
   assert.notEqual(go.status, 21, `the typed limit is accepted: ${go.stdout.slice(-300)}${go.stderr.slice(-300)}`);
   assert.notEqual(go.status, 3, `the run did not pause at a session stage: it moved to the API route: ${go.stdout.slice(-300)}${go.stderr.slice(-300)}`);
   assert.ok(sentTo().some(u => u.startsWith('https://api.anthropic.com/v1/messages')), `a Claude seat was sent to the Anthropic API: ${JSON.stringify(sentTo())}`);
+  assert.ok(sentTo().filter(u => u.startsWith('https://api.anthropic.com/v1/messages')).length >= 2, 'the recorder raised a pre-send failure, so the adapter itself retried');
+  assert.ok(paidReservations(rd).length > 0);
+  assert.equal(runSpendOf(rd).usd, 0, 'a connect-stage failure should cost nothing');
 });

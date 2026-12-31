@@ -12,9 +12,15 @@
 //      platform without it (Windows) the lstat in step 2 and in writeRunFile is the check.
 //
 // Reads return { text } | { missing: true } | { refusal }, never a throw; a refusal carries the words a person reads.
+import { committedCopy, decoded } from './submission-record.js';
 import { fragment } from './return-path.js';
+import { hasRoute, readRoute } from './route-store.js';
+import { projectedFile, projectedNames } from './stage-view.js';
+import { publicRunFile, publishOnce } from './atomic-publication.js';
 import { lstatSync, realpathSync, readdirSync, openSync, closeSync, fstatSync, readFileSync, writeFileSync, renameSync, unlinkSync, constants } from 'node:fs';
 import { join, resolve, relative, isAbsolute, sep } from 'node:path';
+import { isDeepStrictEqual as same } from 'node:util';
+import { createHash } from 'node:crypto';
 
 // The run id generator: the ONE copy (0.8.3 M6; it had three identical ones, in src/api.js, src/mcp/server.js and src/tree-start.js). Run ids stay plain ISO timestamps with ":" and "." turned into "-"
 // (YYYY-MM-DDTHH-MM-SS-mmmZ; spend.js and the secret scanner key off that exact shape). Uniqueness within a process comes from never handing out the same millisecond twice; ONE module-level counter is now shared by
@@ -57,6 +63,12 @@ export function runFolderKind(dir) {
   return st.isSymbolicLink() ? 'link' : st.isDirectory() ? 'folder' : 'other';
 }
 
+// An inaccessible or private run is not an ordinary sample. Monetary
+// readers must still account for its claims or report unverified spend.
+export function ordinaryHistory(dir) {
+  try { return !hasRoute(dir); } catch { return false; }
+}
+
 /** { dir } for a run folder the server may touch, or { refusal } saying why not ("no such run" when there is none). `dir` is runsDir/run, as callers already build it. */
 export function trustedRunDir(runsDir, run) {
   const dir = join(runsDir, run);
@@ -76,6 +88,22 @@ export function trustedRunDir(runsDir, run) {
 
 /** Text of runs/<id>/<name> (a plain file name, no path). */
 export function readRunFile(dir, name) {
+  if (!publicRunFile(name)) return { missing: true };
+  if (typeof name === 'string' && SAFE_NAME.test(name)) {
+    try {
+      const sealed = projectedFile(readRoute(dir), name);
+      if (sealed) return sealed;
+    } catch { return { refusal: 'Incomplete route record' }; }
+  }
+  const file = readLocalFile(dir, name);
+  if (!file.refusal && name.endsWith('.md')) {
+    const refusal = submissionProblem(dir, name.slice(0, -3), { text: file.text });
+    if (refusal) return { refusal };
+  }
+  return file;
+}
+
+export function readLocalFile(dir, name) {
   if (typeof name !== 'string' || !SAFE_NAME.test(name) || name === '.' || name === '..') return { refusal: 'bad file name' };
   // The lstat is the check where the platform has no O_NOFOLLOW (Windows); elsewhere O_NOFOLLOW closes the gap between this line and the open.
   try { if (lstatSync(join(dir, name)).isSymbolicLink()) return { refusal: `refused: ${name} is a symbolic link` }; } catch { /* absent: the open below says so */ }
@@ -97,13 +125,101 @@ export function readRunJson(dir, name) {
   try { return JSON.parse(r.text); } catch { return null; }
 }
 
+// An ordinary external answer is still a .md file. Check the first
+// committed submission before using it. Never replay a replacement under
+// the previous writer's name, or select a winner for an old ambiguous run.
+// The private copy is recovery evidence. It does not authorize a retry.
+function localJson(dir, name) {
+  const part = readLocalFile(dir, name);
+  if (part.missing) return null;
+  return decoded(part.text);
+}
+
+export function submissionProblem(dir, label, observed = {}) {
+  const record = localJson(dir, label + '.submission.json');
+  const usage = localJson(dir, label + '.usage.json');
+  const name = label + '.md';
+  const answer = () => Object.hasOwn(observed, 'text') ? observed.text : readLocalFile(dir, name).text;
+  if (record === null && !Object.hasOwn(usage ?? {}, 'submissionVersion')) {
+    const marker = localJson(dir, label + '.repair.json');
+    if (marker && Object.hasOwn(marker, 'submissionSha256')) {
+      return `Saved decision for ${name} is incomplete. Repeat only the original repair_reply decision.`;
+    }
+    // A previous release recorded only a word count and (after use) a
+    // short text stamp. They can contradict a file but cannot prove it
+    // was the first one. Do not invent a receipt for a historical folder.
+    if (usage?.provider !== 'external' || usage.model !== 'session' || usage.usd !== 0
+        || usage.usage?.input !== 0 || !Number.isSafeInteger(usage.usage.output)
+        || readLocalFile(dir, 'NEEDS-' + name).text === undefined) return null;
+    const body = answer();
+    const stamp = usage.writtenBy?.text;
+    if (typeof body !== 'string' || (body.match(/\S+/g) || []).length !== usage.usage.output
+        || (stamp != null && createHash('sha256').update(body).digest('hex').slice(0, 12) !== stamp)) {
+      // A-DRAFT
+      return `The saved answer for ${name} does not match the earlier submission. Check the original files before continuing.`;
+    }
+    return null;
+  }
+  // A-DRAFT. Do not copy any of the competing answers into the error.
+  const conflict = `The saved answer for ${name} is incomplete or inconsistent. Keep the files. Try resume_run or --resume on the unchanged run. If it still stops, compare ${label}.submission.json, the original request and the usage with a verified backup.`;
+  if (!record && usage?.submissionVersion === 2) {
+    return `The answer to ${name} has a usage commitment only. Repeat submit_stage with the exact original content and attribution or restore a verified backup.`;
+  }
+  if (record?.version === 2) {
+    if (record.stage !== label || !committedCopy(record, usage, dir, readLocalFile)) return conflict;
+  } else if (record?.version !== 1 || record.stage !== label || typeof record.text !== 'string'
+      || (!record.repair && (record.usage?.submissionVersion !== 1 || record.usage.provider !== 'external'))) return conflict;
+  if (answer() !== record.text) return conflict;
+  if (record.usage === null && record.repair === true) return usage === null ? null : conflict;
+  if (!record.usage || typeof record.usage !== 'object' || !usage || typeof usage !== 'object') return conflict;
+  // The first cache read adds prompt and sitting stamps. The original
+  // declarations, quantities, provider and excerpts still have to match.
+  for (const [field, value] of Object.entries(record.usage)) {
+    if (!same(value, usage[field]) || (observed.usage && !same(value, observed.usage[field]))) return conflict;
+  }
+  const added = ['promptHash', 'inputsFingerprint', 'writtenBy', 'persona', 'persona_name',
+    'persona_set_sha256', 'model_source', 'persona_set_source'];
+  if (record.version === 2 && !record.repair) {
+    added.push('submissionSha256');
+    if (observed.usage && observed.usage.submissionSha256 !== usage.submissionSha256) return conflict;
+  }
+  for (const field of Object.keys(usage)) {
+    if (!Object.hasOwn(record.usage, field) && !added.includes(field)) return conflict;
+  }
+  // The cache joins a prior prompt record to the stage's usage. A prompt
+  // is never a second source of answer text, declarations or charges.
+  for (const field of Object.keys(observed.usage ?? {})) {
+    if (!Object.hasOwn(usage, field) && !['provider', 'promptHash', 'inputsFingerprint',
+      'writtenBy', 'text_requests', 'persona_note'].includes(field)) return conflict;
+  }
+  return null;
+}
+
+function submissionFiles(dir) {
+  try { return projectedNames(dir, readdirSync(dir)); } catch { return []; }
+}
+
+export function firstSubmissionProblem(dir, inspect) {
+  const labels = new Set();
+  for (const name of submissionFiles(dir)) {
+    const m = /^([a-z0-9._-]+)\.(?:submission|usage|repair)\.json$/i.exec(name);
+    if (m) labels.add(m[1]);
+  }
+  for (const label of labels) {
+    const issue = submissionProblem(dir, label);
+    if (issue && !inspect?.(label)) return issue;
+  }
+  return null;
+}
+
 /** Names in the run folder (never a path through a link: the caller has already passed trustedRunDir). */
 export function listRunFiles(dir) {
-  try { return readdirSync(dir); } catch { return []; }
+  try { return projectedNames(dir, readdirSync(dir).filter(publicRunFile)); } catch { return []; }
 }
 
 /** Writes runs/<id>/<name>, replacing a regular file, never following a link. Returns {} or { refusal }. */
 export function writeRunFile(dir, name, content) {
+  if (!ordinaryHistory(dir)) return { refusal: 'Unsupported run revision' };
   if (typeof name !== 'string' || !SAFE_NAME.test(name) || name === '.' || name === '..') return { refusal: 'bad file name' };
   const p = join(dir, name);
   try { if (lstatSync(p).isSymbolicLink()) return { refusal: `refused: ${name} is a symbolic link, and nothing was written` }; } catch { /* absent: created below */ }
@@ -119,13 +235,18 @@ let atomicSeq = 0;
  * Like writeRunFile, but ATOMIC: the text goes to a temp file in the same folder (`<name>.tmp-<pid>-<n>`, created exclusively, never through a link) and is renamed over `<name>`, so a reader sees the old file or the whole
  * new one, never a truncated one; a failed write removes the temp file and leaves `<name>` as it was. A symbolic link at `<name>` is refused and nothing is written (as writeRunFile). Returns {} or { refusal }; every refusal names `name`.
  */
-export function writeRunFileAtomic(dir, name, content) {
+export function writeRunFileAtomic(dir, name, content, { ownerOnly = false, createOnly = false } = {}) {
+  if (!ordinaryHistory(dir)) return { refusal: 'Unsupported run revision' };
   if (typeof name !== 'string' || !SAFE_NAME.test(name) || name === '.' || name === '..') return { refusal: 'bad file name' };
   const p = join(dir, name);
   try { if (lstatSync(p).isSymbolicLink()) return { refusal: `refused: ${name} is a symbolic link, and nothing was written` }; } catch { /* absent: created below */ }
+  if (createOnly) {
+    try { publishOnce(dir, name, content, { ownerOnly }); return {}; }
+    catch (e) { return { refusal: `could not write ${name} (${e.code || e.message})` }; }
+  }
   const tmp = `${p}.tmp-${process.pid}-${atomicSeq++}`;
   let fd;
-  try { fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW | NONBLOCK, 0o666); } catch (e) {
+  try { fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW | NONBLOCK, ownerOnly ? 0o600 : 0o666); } catch (e) {
     return { refusal: `could not write ${name} (${e.code})` };
   }
   try {

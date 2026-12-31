@@ -15,6 +15,26 @@ const fill = (n, set = 'aZ3kQ9xB') => Array.from({ length: n }, (_, i) => set[i 
 const hex = n => fill(n, '0a1b2c3d4e5f6789');
 const j = (...parts) => parts.join('');
 
+test('A hidden formatting character must not suppress a finding or leave part of the match in the text', async () => {
+  const { findSecrets, redactText, REDACTED } = await import('../src/secret-patterns.js');
+  const { assertOutboundClean, SecretShapedPrompt } = await import('../src/outbound-scan.js');
+  const fixture = FORMATS.find(([name]) => name === 'GitHub classic')[1];
+  const before = 'Safe 🎨\n';
+  const after = '\nSafe ending.';
+  for (const space of ['\u200B', '\u200D', '\uFEFF', '\u{E0001}']) {
+    const value = fixture.slice(0, 3) + space + fixture.slice(3, 10) + space + fixture.slice(10);
+    const text = before + value + after;
+    const matches = findSecrets(text);
+    assert.deepEqual(matches.map(({ start, end }) => [start, end]), [[before.length, before.length + value.length]]);
+    assert.equal(redactText(text).text, before + REDACTED + after);
+    assert.throws(() => assertOutboundClean('writer', { user: text }), err => err instanceof SecretShapedPrompt && err.findings[0].line === 2);
+    assert.ok(scanText(text).length > 0);
+    assert.ok(!redactSecrets(text).text.includes(fill(8)));
+  }
+  const ordinary = 'Two safe emoji 👩‍💻 and a name with a joining character.\n';
+  assert.deepEqual(redactText(ordinary), { text: ordinary, redacted: 0 });
+});
+
 // [name, text containing the credential, the part that must not survive redaction]
 const FORMATS = [
   ['OpenRouter', j('OPENROUTER_API_KEY=', 'sk', '-or-v1-', hex(64)), j('-or-v1-', hex(64))],
@@ -103,5 +123,17 @@ test('German credential names are caught like the English ones, and a short valu
 test('everyday German database and IT words are not credentials', () => {
   for (const line of ['Primärschlüssel: kunden_bestellungen_id_ref', 'Fremdschluessel = bestellung.kunden_nummer_intern', 'Schluesselwort: Datenschutz-Folgenabschaetzung']) {
     assert.equal(scanText(line).length, 0, line);
+  }
+});
+
+test('context-only examples count as findings with their provider name or an explicit broad scan', async () => {
+  const { findSecrets } = await import('../src/secret-patterns.js');
+  for (const [provider, value] of [['Mistral', fill(32)], ['Together', hex(64)]]) {
+    const named = hits => hits.some(h => h.name.startsWith(provider));
+    assert.equal(named(findSecrets(value)), false);
+    assert.ok(named(findSecrets(value, { everyContext: true })));
+    assert.ok(named(findSecrets(value, { filename: provider.toLowerCase() + '.md' })));
+    assert.ok(named(findSecrets(provider + '\n' + value)));
+    assert.equal(named(findSecrets(value.slice(1), { everyContext: true })), false);
   }
 });

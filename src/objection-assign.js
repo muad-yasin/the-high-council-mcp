@@ -10,9 +10,9 @@
 //     l.168/171/181, 4 Nov 2026): the withdrawal stands, and the stall count of the old id ends while the new id starts its own;
 //   - a supporter (another seat) that raises, as new, the defect of a withdrawn objection (same criterion and quoted passage) gets its own id and a see-also pointer (`see_also`) to the withdrawn one: never a merge.
 // The whole assigner is active only once the relation wording W6 is recorded (D18) AND the chain has answer_back on (a judge is shown its own earlier ids only there): src/chain.js asks `held('relationRule')` and the answer_back switch; without either, ids are the pure derived key, as before, and nothing here runs.
-import { baseObjectionId, recordAssignedId, criterionKeyOf, problemKey, resolvedCriterion } from './objection-ids.js';
+import { baseObjectionId, recordAssignedId, criterionKeyOf, problemKey, problemIdentity, resolvedCriterion } from './objection-ids.js';
 
-export const normProblem = s => String(s ?? '').toLowerCase().replace(/[`*_"'‘’“”]/g, '').replace(/\s+/g, ' ').trim();
+export const normProblem = problemIdentity;
 const norm = normProblem;
 const ID = /^O-[0-9a-f]{8}(?:#r?\d+)?$/;
 

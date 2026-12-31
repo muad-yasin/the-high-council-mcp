@@ -159,13 +159,17 @@ test('CR-13: a settled line with cache-read tokens is priced from the counts: th
 // ---- 0.8.4 cache part a, commit 4 (C&C 09 Nov 2026): the direction of CR-8 on a selected seat, and the token line that never prints a count the reply did not carry ----
 const tl = t => (typeof C.tokensLine === 'function' ? C.tokensLine(t) : undefined);   // tokensLine does not exist on the parent: a missing export is a value (undefined) the assertions fail on, not a throw
 const SELECTED_ROWS = [['openrouter', 'openai/gpt-6-luna'], ['openrouter', 'openai/gpt-6.1-terra']];   // typed on purpose, not read through isAutoCacheWriteModel: on the parent that function does not exist and a guard on it would make the test pass for nothing
-const READ_MULT = { 'openai/gpt-6-luna': 0.1, 'openai/gpt-6.1-terra': 0.05 };   // the read multiples of the two shipped rows (luna 0.1 x, terra 0.05 x); the premise check at the end of CR-14 fails visibly if a refresh changes them
+// CHANGED ACCEPTED. 61c5afbf lowered Luna's base price to $0.10,
+// leaving cache read/write at $0.011/$0.1375. Pin both ratios, also
+// checked against the actual row in CR-14. Terra is unchanged.
+const READ_MULT = { 'openai/gpt-6-luna': 0.11, 'openai/gpt-6.1-terra': 0.05 };
+const WRITE_MULT = { 'openai/gpt-6-luna': 1.375, 'openai/gpt-6.1-terra': 1.25 };
 const PROMPT_UNCACHED = 10000, PROMPT_READ = 2000;   // both prompts below stay far from the 272000 tier, so net and stacked shapes sit in the same tier
 
 // CHANGED (commit 5, C&C's ruling 09 Nov 2026). OLD CR-14: on the NET shape (input = prompt - read - write) the reads-only figure is never below the figure with a reported write, strictly above a reported zero, equal at the whole uncached part. NEW: the shape the adapter records (input = prompt - read, the write inside it) is priced by one rule for EVERY write count the reply could report, a zero included: the uncached part at the write multiple, the read part at the read multiple, so never below that figure and equal to the figure with the read count alone. WHY: THC counts every uncached prompt token as a write whatever the reply reports; the old strict assertion (an absent write prices above a reported zero) now fails by design.
 test('CR-14: on a selected seat that sent no marker the settled figure of a call is the write-multiple shape for every write count its reply could report, up to the whole uncached part and a reported zero included: the uncached part at the row\'s write multiple plus the read part at its read multiple, never below it, and equal to the figure with the read count alone', () => {
   for (const [provider, model] of SELECTED_ROWS) {
-    const wm = 1.25, rm = READ_MULT[model];   // typed from the table; the premise check at the end of this test makes a refresh that changes them fail visibly
+    const wm = WRITE_MULT[model], rm = READ_MULT[model];   // typed from the table; the premise check at the end of this test makes a refresh that changes them fail visibly
     const rate = C.priceAt(provider, model, PROMPT_UNCACHED + PROMPT_READ);
     const expected = (PROMPT_UNCACHED / 1e6) * rate.in * wm + (PROMPT_READ / 1e6) * rate.in * rm + (50 / 1e6) * rate.out;
     const readsOnly = C.costOf(provider, model, { input: PROMPT_UNCACHED, output: 50, cacheRead: PROMPT_READ });
@@ -311,7 +315,7 @@ test('CR-25: the price tier follows the prompt\'s real size: a selected seat tha
   assert.ok(READ + INPUT < STEP && past.in > base.in, 'premise: the write counted twice would cross the step and cost more');
   for (const w of [0, 50000, INPUT]) {
     const got = C.costOf('openrouter', 'openai/gpt-6-luna', { input: INPUT, output: 0, cacheRead: READ, cacheWrite: w });
-    const want = (INPUT / 1e6) * base.in * 1.25 + (READ / 1e6) * base.in * 0.1;
+    const want = (INPUT / 1e6) * base.in * 1.375 + (READ / 1e6) * base.in * 0.11;
     assert.ok(close(got.usd, want), `write ${w}: ${got.usd} vs the base-row figure ${want}`);
   }
 });

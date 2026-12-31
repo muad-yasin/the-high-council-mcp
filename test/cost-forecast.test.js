@@ -104,9 +104,18 @@ test('an unpriced provider/model pair is flagged, not silently counted as $0', (
   assert.match(f.note, /no entry in pricing\.json/);
 });
 
+test('the default history window includes exactly ninety days ago and excludes older reports', () => {
+  const { runs, add } = fixture();
+  add(ID(0), { chain: 'prior', stages: [] });
+  const edge = Date.parse('2026-09-11T10:00:00Z') + 90 * 86400000;
+  assert.equal(forecastCost('prior', runs, { now: edge }).runsUsed, 1);
+  assert.equal(forecastCost('prior', runs, { now: edge + 1 }).runsUsed, 0);
+});
+
 test('council --forecast-cost --chain prints a range from real history', () => {
   const { runs, add } = fixture();
-  add(ID(0), {
+  // The CLI uses the actual clock. Keep this synthetic run inside its window.
+  add(new Date(Date.now() - 86400000).toISOString().replace(/[:.]/g, '-'), {
     chain: 'plan-mini-council',
     stages: [{ label: 'criteria', provider: 'anthropic', model: 'claude-sonnet-5', usage: { input: 1000, output: 200 } }],
   });

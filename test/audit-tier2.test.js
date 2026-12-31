@@ -72,10 +72,10 @@ test('cnc-prompts F4 / 73-verdicts 2: a table row belongs to at most one criteri
   // all three rows, the 2nd with blank evidence (the 1st row used to be found first for it and the blank was never read)
   const blank = { meets: true, criteria: [row(CR[0]), row(CR[1], '   '), row(CR[2])] };
   assert.deepEqual(signoffTableGap(blank, CR), { kind: 'no_evidence', criterion_ids: ['C2'], table_rows: 3, criteria_total: 3 });
-  // controls: a full table passes; a trimmed or extended row (unambiguous containment) still names its criterion; an id row ("C2") still does
+  // Exact text, an optional terminal stop and an id bind. Extra sentences do not.
   assert.equal(signoffTableGap({ meets: true, criteria: CR.map(c => row(c)) }, CR), null);
   assert.equal(signoffTableGap({ meets: true, criteria: [row(CR[0]), row('The plan names every file it changes and the owner of each file'), row('C3')] }, CR), null);
-  assert.equal(signoffTableGap({ meets: true, criteria: [row('the plan names every file it changes. (done)'), row('C2'), row('The plan states the rollback step. It does.')] }, ['The plan names every file it changes.', 'Another criterion that is long enough.', 'The plan states the rollback step.']), null);
+  assert.deepEqual(signoffTableGap({ meets: true, criteria: [row('the plan names every file it changes. (done)'), row('C2'), row('The plan states the rollback step. It does.')] }, ['The plan names every file it changes.', 'Another criterion that is long enough.', 'The plan states the rollback step.'])?.criterion_ids, ['C1','C3']);
   // an ambiguous trimmed row (contained in two criteria, equal to neither) names none: fail closed
   assert.equal(signoffTableGap({ meets: true, criteria: [row('The plan names every file it changes'), row(CR[2])] }, [CR[1], 'The plan names every file it changes and the owner too, in full.', CR[2]])?.kind, 'missing_rows');
 });

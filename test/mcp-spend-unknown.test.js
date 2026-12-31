@@ -24,6 +24,20 @@ const usage = usd => ({ provider: 'p', model: 'm', usage: { input: 1, output: 1 
 const body = r => JSON.parse(r.result.content.map(c => c.text).join('\n'));
 const ask = async work => { const m = await mcpCalls(work, [{ name: 'spend_report', arguments: { days: 5 } }, { name: 'run_status', arguments: { run: RUN } }, { name: 'list_runs', arguments: {} }]); return { spend: body(m.get(2)), status: body(m.get(3)), list: body(m.get(4)), raw: JSON.stringify([m.get(2), m.get(3), m.get(4)]) }; };
 
+test('spend_report marks and cleans model labels in the daily breakdown without changing the amount', async () => {
+  const record = { ...usage(0.25), provider: 'p\u202E', model: 'rain\u200Bgauge' };
+  const { spend } = await ask(workWith({ 'panel.usage.json': record }));
+  const daily = spend.session_cost_today;
+  assert.equal(spend.totalUsd, 0.25);
+  assert.equal(daily.totalUsd, 0.25);
+  assert.equal(daily.perModel[0].usd, 0.25);
+  assert.ok(spend.untrusted_fields.includes('runs'));
+  assert.ok(spend.untrusted_fields.includes('session_cost_today'));
+  assert.equal(daily.perModel[0].model, 'p/raingauge');
+  assert.equal(spend.hidden_removed.bidi_controls, 1);
+  assert.equal(spend.hidden_removed.invisible_characters, 1);
+});
+
 test('MSU-1 a figure that does not read: spend_report says the total is a floor (count, per-run count, session_cost_today); run_status and list_runs say budget.spentUsd is (usd is null here: no report.json total); no file name appears in any', async () => {
   const { spend, status, list, raw } = await ask(workWith({ 'a.usage.json': usage('0.5'), 'b.usage.json': usage(1) }));
   assert.equal(spend.totalUsd, 1);

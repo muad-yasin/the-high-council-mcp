@@ -105,3 +105,50 @@ test('RD-8: a description that says the cheapest end is above the default cap, w
   const r = deriveOnce(root, new Map([[FREE_CHAIN, claims]]));
   assert.ok(r.problems.some(p => p.startsWith(`${FREE_NAME}: the description says the cheapest end is above the default cap`)), r.problems.join('\n'));
 });
+
+test('RD-10: catch a plural fit claim, an inverted expected claim and a conflicting README row', () => {
+  const high = 'chains/plan-high-council.json';
+  const low = 'chains/plan-mini-council.json';
+  const expensive = dryRunReport(JSON.parse(disk(high)), { defaultCapUsd: DEFAULT_MAX_USD }).estimate;
+  const cheap = dryRunReport(JSON.parse(disk(low)), { defaultCapUsd: DEFAULT_MAX_USD }).estimate;
+  assert.ok(expensive.expectedUsd > DEFAULT_MAX_USD && cheap.expectedUsd < DEFAULT_MAX_USD);
+  const fits = 'The expected figure ($' + expensive.expectedUsd.toFixed(2) + ') and the cheapest end fit under the default cap.';
+  const over = 'The upper estimate and the expected figure are above it.';
+  const changed = new Map([
+    [high, disk(high).replace('"description": "', '"description": "' + fits + ' ')],
+    [low, disk(low).replace('"description": "', '"description": "' + over + ' ')],
+    ['AI-README.md', disk('AI-README.md').replace('| `plan-high-council` |', '| `plan-high-council` | ' + fits)],
+  ]);
+  for (const [file, text] of changed) assert.notEqual(text, disk(file));
+  const { problems } = deriveOnce(root, changed);
+  assert.ok(problems.some(p => /plan-high-council:.*description.*expected figure.*fits under/.test(p)), String(problems));
+  assert.ok(problems.some(p => /plan-high-council:.*AI-README.*expected figure.*fits under/.test(p)), String(problems));
+  assert.ok(problems.some(p => /plan-mini-council:.*description.*expected figure.*above/.test(p)), String(problems));
+});
+
+test('RD-11: a missing amount or an incomplete figure pair is a problem on an existing priced description', () => {
+  const rel = 'chains/plan-medium-council.json';
+  for (const [part, altered] of [[/\$[0-9.]+ expected/, 'amount expected'], [/upper estimate of \$[0-9.]+/, 'upper estimate unavailable']]) {
+    const changed = disk(rel).replace(part, altered);
+    assert.notEqual(changed, disk(rel));
+    const { problems } = deriveOnce(root, new Map([[rel, changed]]));
+    assert.ok(problems.some(p => /plan-medium-council:.*expected.*upper estimate/.test(p)), String(problems));
+    assert.ok(!problems.some(p => /plan-the-high-council:/.test(p)));
+  }
+});
+
+test('RD-12: do not overlook a wholly missing pair or a cheapest-end claim in either direction', () => {
+  const high = 'chains/plan-high-council.json';
+  const low = 'chains/plan-mini-council.json';
+  const floor = file => dryRunReport(JSON.parse(disk(file)), { defaultCapUsd: DEFAULT_MAX_USD }).estimate.floorUsd;
+  assert.ok(floor(high) > DEFAULT_MAX_USD && floor(low) < DEFAULT_MAX_USD);
+  const claims = disk('AI-README.md')
+    .replace('| `plan-high-council` |', '| `plan-high-council` | The cheapest end fits under it.')
+    .replace('| `plan-mini-council` |', '| `plan-mini-council` | The cheapest end is above the default cap.');
+  const { problems } = deriveOnce(root, new Map([['AI-README.md', claims]]));
+  assert.ok(problems.some(p => /plan-high-council:.*AI-README.*cheapest end.*fits under/.test(p)), String(problems));
+  assert.ok(problems.some(p => /plan-mini-council:.*AI-README.*cheapest end.*above/.test(p)), String(problems));
+  const noAmounts = JSON.stringify({ ...JSON.parse(disk(low)), description: 'A planning chain.' });
+  const result = deriveOnce(root, new Map([[low, noAmounts]]));
+  assert.ok(result.problems.some(p => /plan-mini-council:.*expected.*upper estimate/.test(p)), String(result.problems));
+});

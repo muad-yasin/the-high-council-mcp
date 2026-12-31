@@ -7,7 +7,7 @@ import { join } from 'node:path';
 /** Repo-relative paths, in a fixed order: src/roles.js first, then the files under src/prompts/ sorted. test/wording-files.test.js pins that this list is exactly what is on disk. */
 export const WORDING_FILES = Object.freeze([
   'src/roles.js',
-  ...['alternatives', 'ambiguity', 'challenge', 'cold-read', 'core', 'debate', 'dispute', 'notes-lane', 'proposals', 'questions', 'recorded-082', 'recorded-083', 'recorded-084-a', 'recorded-084-a5', 'recorded-084-b', 'recorded-084-c', 'recorded-084-cache-order', 'recorded-084-d27', 'recorded-084-fixline', 'recorded-084-ledger-out', 'recorded-084-s14', 'recorded-084-s16', 'recorded-084-s8', 'recorded-084-s9', 'recorded-084-summary', 'scope', 'tiered'].map(n => `src/prompts/${n}.js`),
+  ...['alternatives', 'ambiguity', 'challenge', 'cold-read', 'core', 'criterion-ids', 'debate', 'dispute', 'notes-lane', 'proposals', 'questions', 'recorded-082', 'recorded-083', 'recorded-084-a', 'recorded-084-a5', 'recorded-084-b', 'recorded-084-c', 'recorded-084-cache-order', 'recorded-084-d27', 'recorded-084-fixline', 'recorded-084-ledger-out', 'recorded-084-s14', 'recorded-084-s16', 'recorded-084-s8', 'recorded-084-s9', 'recorded-084-summary', 'scope', 'tiered'].map(n => `src/prompts/${n}.js`),
 ]);
 
 /** The wording files' text, joined in WORDING_FILES order with one newline between files (one file: its bytes unchanged). `files` is a parameter only so a test can hand it a known-bad list; it throws on a file that is not there. */

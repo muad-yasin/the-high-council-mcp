@@ -98,9 +98,15 @@ test('a planned Anthropic call stopped by the gate before its first attempt: the
 // Two independent runs: the cent-under resume SENDS the first attempt (and is billed for it again), which would change the spend the other resume starts from. Each question gets its own run.
 async function refusedRetryStop() {
   const t = await rig({ anthropic: true, answer: 'cut' });
-  const s1 = await t.start(0.03);                                            // admits the first attempt (about $0.011 expected), cannot hold the retry after it
+  // Three cents admits both expected attempts at this price. Two cents
+  // admits the first but excludes the next once the first usage is counted.
+  const s1 = await t.start(0.02);                                            // admits the first attempt (about $0.011 expected), cannot hold the retry after it
   assert.equal(s1.code, 4, s1.out); assert.equal(s1.sent, 1, 'one request: the first attempt, then the retry was refused');
   assert.equal(existsSync(join(t.runDir, 'criteria.md')), false, 'PREMISE: the stage was not completed, so the resume re-runs it from its first attempt');
+  const record = t.stopped();
+  assert.ok(record.spentUsd > 0 && record.spentUsd < 0.02);
+  assert.match(record.note, /first attempt was paid for and is counted/);
+  assert.ok(record.spentUsd + record.gateStageUsd > record.capUsd);
   try { return { t, S: t.suggested() }; } catch (e) { t.srv.close(); throw e; }
 }
 

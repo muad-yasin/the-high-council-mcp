@@ -1,6 +1,6 @@
 {
   "schema": "reasoning-table/1",
-  "asOf": "2026-10-23",
+  "asOf": "2026-12-30",
   "staleDays": 60,
   "_note": "Written by scripts/refresh-reasoning-table.mjs (0.8.1 milestone R). Fields were set from the documents named in `sources` and OpenRouter's public model list, NOT exercised in a live call; the first real run of each changed chain is the live test. A date lives in asOf; test/reasoning-table.test.js fails when it is older than staleDays (a release step, MAN-7).",
   "transportCeilings": {
@@ -8,12 +8,17 @@
   },
   "_transportCeilingsNote": "The largest reply a seat on this wire provider is retried at: 64,000 is the ceiling the code carried since 0.8.0 (src/chain.js CUT_OFF_RETRY_MAX_TOKENS, observed, no derivation recorded) and a direct non-streaming Anthropic call cannot return more inside Node's 300 s headers limit (src/providers.js); streaming is out of scope for 0.8.1.",
   "sources": {
-    "anthropic-effort": "https://platform.claude.com/docs/en/build-with-claude/effort (supportedModels list; per-model defaults; Opus 5.5 and Haiku 5.5 default medium) and https://platform.claude.com/docs/en/models/overview (Haiku 5.5: adaptive thinking, 128K max output, read 2 Nov 2026)",
-    "anthropic-thinking": "https://platform.claude.com/docs/en/build-with-claude/thinking (Haiku 4.5 keeps thinking: {type: enabled, budget_tokens}, minimum 1,024, below max_tokens; effort is not listed for it)",
-    "openrouter-models": "https://openrouter.ai/api/v1/models (public list: supported_parameters, reasoning.supported_efforts, reasoning.default_effort, top_provider.max_completion_tokens; the max is the router's number, which for some models is 0.9 x the context window and not the lab's own limit; for the ids in the LAB_OUTPUT_LIMITS map of scripts/refresh-reasoning-table.mjs it is the lab's own published limit (or, where the id's note says so, the owner's pick) instead: GLM-5.3 and GLM-5.3 Flash 131,072, the schema maximum on https://docs.z.ai/api-reference/llm/chat-completion beside the guides https://docs.z.ai/guides/llm/glm-5.3 and https://docs.z.ai/guides/llm/glm-5.3-flash (\"128K\"), read 2026-10-18, spot-checked 2026-10-23; Gemini 4 Argon 32,768, the per-request limit of one non-streaming call on https://ai.google.dev/gemini-api/docs/generate-content/latest-model (\"One non-streaming request returns up to 32,768 tokens\"; one streaming request 65,536 and long decode up to 1M minus the input, neither of which this harness uses because its provider adapters do not stream), read 2026-10-30; the ids of the same map that carry a note instead of a number are models whose lab pages state no limit: their row holds maxOutput null and a dated maxOutputNote, and the router's number is not used; one id of the map, deepseek-v4-pro-0813, carries a number AND a note: that figure is the owner's pick, not a lab figure, and its maxOutputNote says so)",
+    "review-2026-12-30": "https://openrouter.ai/api/v1/models (public list read 2026-12-30). A retained row describes request settings, never availability. Two newly absent IDs keep their previous rows. Limits below do not establish host eligibility or price.",
+    "openai-legacy": "https://developers.openai.com/api/docs/models/gpt-5, https://developers.openai.com/api/docs/models/gpt-5-mini and https://developers.openai.com/api/docs/models/gpt-5-nano give 128,000. These DIRECT models shut down 2026-12-11 (https://developers.openai.com/api/docs/deprecations). Preserve historical settings. A separate router listing does not establish direct availability.",
+    "deepseek-1017": "https://api-docs.deepseek.com/news/news261017/ and https://api-docs.deepseek.com/quick_start/pricing/?model_version=DeepSeek-V4-Pro-0813 (historical 1017 specification, 384K). https://api-docs.deepseek.com/api/create-chat-completion/ specifies 384K as 393216. The current direct Flash alias has moved on. Keep the 1017 ceiling and ID. This is not a guarantee of hosted capacity.",
+    "step-5": "https://platform.stepfun.ai/docs/en/guides/models/step-5 (read 2026-12-30) gives 64K. Retain the conservative 64,000, without inferring a larger binary limit. Router default max does not override explicit high.",
+    "retry-ceilings": "Keep the previous retry limits for the two higher router figures and both GLM-4.7-Flash rows. https://docs.z.ai/guides/llm/glm-4.7 and https://docs.z.ai/api-reference/llm/chat-completion (read 2026-12-30) state 128K and 131,072. The router figure 117,964 is 90% of its 131,072 context window to within one token. A catalogue change alone cannot authorize a larger retry.",
+    "anthropic-effort": "https://platform.claude.com/docs/en/build-with-claude/effort (supportedModels list; per-model defaults; Opus 5.5 and Haiku 5.5 default medium for these retained IDs) and https://platform.claude.com/docs/en/models/overview (Haiku 5.5: adaptive thinking, 128K max output, read 2 Nov 2026)",
+    "anthropic-thinking": "https://platform.claude.com/docs/en/build-with-claude/extended-thinking/reference (Haiku 4.5 keeps thinking: {type: enabled, budget_tokens}, minimum 1,024, below max_tokens; effort is not listed for it)",
+    "openrouter-models": "https://openrouter.ai/api/v1/models (public list: supported_parameters, reasoning.supported_efforts, reasoning.default_effort, top_provider.max_completion_tokens; the max is the router's number, which for some models is 0.9 x the context window and not the lab's own limit; for the ids in the LAB_OUTPUT_LIMITS map of scripts/refresh-reasoning-table.mjs it is the lab's own published limit (or, where the id's note says so, the owner's pick) instead: GLM-4.7 Flash (see retry-ceilings), GLM-5.3 and GLM-5.3 Flash 131,072, the schema maximum on https://docs.z.ai/api-reference/llm/chat-completion beside the guides https://docs.z.ai/guides/llm/glm-5.3 and https://docs.z.ai/guides/llm/glm-5.3-flash (\"128K\"), rechecked 2026-12-30. Gemini 4 Argon 32,768, the per-request limit of one non-streaming call on https://docs.cloud.google.com/gemini/platform/models/guides/gemini-4-argon (streaming and long decodes use different limits), rechecked 2026-12-30. See also openai-legacy, deepseek-1017 and step-5 for new overrides. The ids of the same map that carry a note instead of a number are models whose lab pages state no limit: their row holds maxOutput null and a dated maxOutputNote, and the router's number is not used; deepseek-v4-pro-0813 and qwen3.8-27b carry a number AND a note: those are the owner's picks rather than lab figures)",
     "openrouter-reasoning": "https://openrouter.ai/docs/guides/best-practices/reasoning-tokens (reasoning: {effort}; models that only take a token budget get the effort turned into a share of max_tokens)",
-    "openai-reasoning": "https://developers.openai.com/api/docs/guides/reasoning (Chat Completions field reasoning_effort)",
-    "google-openai-compat": "https://ai.google.dev/gemini-api/docs/openai (reasoning_effort minimal/low/medium/high/none; Gemini 2.5 Pro and 3 cannot be turned off)",
+    "openai-reasoning": "https://developers.openai.com/api/docs/guides/reasoning and https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create (Chat Completions field reasoning_effort, historical GPT-5 family settings only)",
+    "google-openai-compat": "https://ai.google.dev/gemini-api/docs/openai and https://ai.google.dev/gemini-api/docs/thinking (high maps to thinking level high or a token budget for 2.5, Gemini 3.6 Flash defaults to medium)",
     "qwen-model-card": "https://huggingface.co/Qwen/Qwen3.5-9B (thinking is the default; chat_template_kwargs {enable_thinking: false} turns it off; 32,768 output tokens recommended for most queries, 81,920 for the hardest)",
     "deepseek-v41-model-card": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash (its chat template, read 2026-10-14: kwargs thinking_mode \"thinking\"|\"chat\" default \"thinking\" (enable_thinking is an alias); reasoning_effort an integer 1-100 or low/medium/high/max, default \"high\", the template's own map low 50 / medium 62 / high 75 / max 100) and https://recipes.vllm.ai/deepseek-ai/DeepSeek-V4.1-Flash (read 2026-10-14: chat_template_kwargs {thinking, reasoning_effort}; low 25 / high 50 / xhigh 75 / max 100 or an integer 1-100; \"medium\" and \"minimal\" rejected; the page says the DeepSeek API maps low/high/max to 50/75/100 while the open-source encoder, and so vLLM, maps low/high/xhigh/max to 25/50/75/100, so \"high\" runs at 50 there, with both keys unset thinking is ON at effort 50). THE TWO SOURCES DISAGREE on what \"high\" is (75 vs 50) and on the default, and Together's own reasoning page (docs.together.ai/docs/inference/chat/reasoning.md, read 2026-10-14) does NOT list V4.1 Flash (it shows chat_template_kwargs {thinking: true} passed through for Qwen3.5), so which map Together applies, and that it passes these kwargs for this id, is NOT established; the form is inferred from the model's template, defaultEffort is left null on purpose DECISION (C&C 14 Oct 2026): the shipped seat sends the INTEGER 75 inside chat_template_kwargs, not the word: 75 is \"high\" on the template's map and on the DeepSeek API's map and equals vLLM's \"xhigh\", so it is high or above on every map read here; Together's API reference types the TOP-LEVEL reasoning_effort as an enum of low/medium/high and types chat_template_kwargs as an untyped object, so the integer goes inside chat_template_kwargs. `highAtLeast` (75) on the row is the number from which an integer counts as high; a row without it treats every integer as a lowering.",
     "deepseek-v4-recipe": "https://recipes.vllm.ai/deepseek-ai/DeepSeek-V4-Flash (chat_template_kwargs {thinking: true, reasoning_effort: \"high\"|\"max\"}; the same `thinking` switch the shipped chains used, set to false, on Together; the page is vLLM's serving recipe, Together's own page was not found, so the on-value is not confirmed on Together)",
@@ -223,9 +228,10 @@
     },
     "zai/glm-4.7-flash": {
       "form": "zai-thinking",
-      "maxOutput": 117964,
+      "maxOutput": 131072,
       "defaultEffort": null,
       "source": "zai-thinking",
+      "retryCeiling": 117964,
       "defaultAboveHigh": false
     },
     "openrouter/anthropic/claude-fable-5.1": {
@@ -365,7 +371,7 @@
     },
     "openrouter/deepseek/deepseek-v4-pro": {
       "form": "openrouter-effort",
-      "maxOutput": 384000,
+      "maxOutput": 393216,
       "defaultEffort": "high",
       "supportedEfforts": [
         "xhigh",
@@ -374,12 +380,13 @@
       ],
       "mandatory": false,
       "source": "openrouter-models",
+      "retryCeiling": 384000,
       "defaultAboveHigh": false
     },
     "openrouter/deepseek/deepseek-v4-pro-0813": {
       "form": "openrouter-effort",
       "maxOutput": 384000,
-      "maxOutputNote": "the owner's pick (2026-10-24), not a lab figure: no output limit found on api-docs.deepseek.com (quick_start/pricing and quick_start/models); read 2026-10-24; the router declares 393,216 for the 0813 build and 384,000 for deepseek-v4-pro",
+      "maxOutputNote": "the owner's pick (2026-10-24), not a lab figure: no output limit found on api-docs.deepseek.com (quick_start/pricing and quick_start/models); read 2026-10-24; the 2026-12-30 list reports 393,216 for both IDs. The newer direct schema also allows 393,216. Keep the original choice",
       "defaultEffort": "high",
       "supportedEfforts": [
         "max",
@@ -394,7 +401,7 @@
     "openrouter/deepseek/deepseek-v4.1-flash": {
       "form": "openrouter-effort",
       "maxOutput": null,
-      "maxOutputNote": "no output limit found on api-docs.deepseek.com (quick_start/pricing and quick_start/models; they name deepseek-flash, served by the 1017 build, and do not name this build); read 2026-10-24",
+      "maxOutputNote": "https://api-docs.deepseek.com/updates/ and https://api-docs.deepseek.com/api/create-chat-completion/ (read 2026-12-30) describe a moving direct alias and its parameter limit. No output maximum verified for the original undated router build",
       "defaultEffort": "high",
       "supportedEfforts": [
         "max",
@@ -462,11 +469,12 @@
     },
     "openrouter/meta-llama/llama-3.3-70b-instruct": {
       "form": null,
-      "maxOutput": 16384,
+      "maxOutput": 32768,
       "defaultEffort": null,
       "supportedEfforts": null,
       "mandatory": null,
       "source": "openrouter-models",
+      "retryCeiling": 16384,
       "defaultAboveHigh": false
     },
     "openrouter/meta-llama/llama-4-maverick": {
@@ -545,12 +553,13 @@
       "supportedEfforts": null,
       "mandatory": null,
       "source": "openrouter-models",
-      "defaultAboveHigh": false
+      "defaultAboveHigh": false,
+      "notOnRouter": "not in OpenRouter's public list on 2026-12-30; these are its last numbers, kept"
     },
     "openrouter/mistralai/mistral-large-4-0": {
       "form": "openrouter-effort",
       "maxOutput": null,
-      "maxOutputNote": "no output limit found on the docs.mistral.ai models overview, the only page of this model that was read (its own page was not found at the URL tried); read 2026-10-23",
+      "maxOutputNote": "no output-only maximum found on https://docs.mistral.ai/models/mistral-large-4-0, read 2026-12-30",
       "defaultEffort": "high",
       "supportedEfforts": [
         "high",
@@ -563,7 +572,7 @@
     "openrouter/mistralai/mistral-medium-3-5": {
       "form": "openrouter-effort",
       "maxOutput": null,
-      "maxOutputNote": "no output limit found on docs.mistral.ai (the models overview and the mistral-medium-3-5-26-04 page); read 2026-10-23",
+      "maxOutputNote": "no output-only maximum found on https://docs.mistral.ai/models/mistral-medium-3-5-26-04, read 2026-12-30",
       "defaultEffort": "high",
       "supportedEfforts": [
         "high",
@@ -576,7 +585,7 @@
     "openrouter/moonshotai/kimi-k3.1-pro": {
       "form": "openrouter-effort",
       "maxOutput": null,
-      "maxOutputNote": "no output limit found for K3.1 Pro on platform.kimi.ai (the kimi-k3-quickstart page documents Kimi K3: max_completion_tokens defaults to 131072 and can be set up to 1048576, the window); the router declares 943,718, which is 0.9 x the context window and is not used; read 2026-10-30",
+      "maxOutputNote": "https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart (read 2026-12-30) gives a direct parameter default of 131072 and permits setting it to 1048576, the whole window including input. No independent output-only ceiling found there. Do not use the whole context or the derived router figure as a retry limit",
       "defaultEffort": "max",
       "supportedEfforts": [
         "max",
@@ -741,7 +750,7 @@
     "openrouter/qwen/qwen3.5-9b": {
       "form": "openrouter-effort",
       "maxOutput": null,
-      "maxOutputNote": "no maximum output limit found on Qwen's Hugging Face model card (huggingface.co/Qwen/Qwen3.5-9B; it gives recommendations only: 32,768 tokens for most queries and 81,920 for hard benchmarks); read 2026-10-24",
+      "maxOutputNote": "no maximum output limit found on Qwen's Hugging Face model card (huggingface.co/Qwen/Qwen3.5-9B; it gives recommendations only, rechecked 2026-12-30)",
       "defaultEffort": null,
       "supportedEfforts": null,
       "mandatory": false,
@@ -805,18 +814,20 @@
       "source": "openrouter-models",
       "defaultAboveHigh": true
     },
-    "openrouter/stepfun/step-5-preview": {
+    "openrouter/stepfun/step-5": {
       "form": "openrouter-effort",
       "maxOutput": 64000,
-      "defaultEffort": "medium",
+      "defaultEffort": "max",
       "supportedEfforts": [
+        "max",
+        "xhigh",
         "high",
         "medium",
         "low"
       ],
       "mandatory": true,
       "source": "openrouter-models",
-      "defaultAboveHigh": false
+      "defaultAboveHigh": true
     },
     "openrouter/tencent/hy4-preview": {
       "form": "openrouter-effort",
@@ -829,7 +840,8 @@
       ],
       "mandatory": false,
       "source": "openrouter-models",
-      "defaultAboveHigh": false
+      "defaultAboveHigh": false,
+      "notOnRouter": "not in OpenRouter's public list on 2026-12-30; these are its last numbers, kept"
     },
     "openrouter/xiaomi/mimo-v2.6-flash": {
       "form": "openrouter-effort",
@@ -851,11 +863,12 @@
     },
     "openrouter/z-ai/glm-4.7-flash": {
       "form": "openrouter-effort",
-      "maxOutput": 117964,
+      "maxOutput": 131072,
       "defaultEffort": null,
       "supportedEfforts": null,
       "mandatory": false,
       "source": "openrouter-models",
+      "retryCeiling": 117964,
       "defaultAboveHigh": false
     },
     "openrouter/z-ai/glm-5.3": {
@@ -887,10 +900,10 @@
   },
   "unlisted": {
     "cohere/command-r7b-12-2024": "not a reasoning model; no reasoning field",
-    "deepseek/deepseek-chat": "not a reasoning model on this id; no reasoning field",
-    "groq/llama-3.3-70b-versatile": "not a reasoning model; no reasoning field",
-    "mistral/mistral-large-latest": "not a reasoning model on this id; no reasoning field",
+    "deepseek/deepseek-chat": "legacy non-thinking alias, retirement announced for 2026-07-24 (https://api-docs.deepseek.com/updates/). No reasoning field",
+    "groq/llama-3.3-70b-versatile": "legacy model listed on https://console.groq.com/docs/deprecations. No reasoning field",
+    "mistral/mistral-large-latest": "legacy classification (not a reasoning model on the original ID). The current target of this alias is unverified. No reasoning field",
     "ollama/*": "local models; the harness sends nothing",
-    "openrouter/mistralai/mistral-small": "not in OpenRouter's public list on 2026-10-23; no shipped chain seats it"
+    "openrouter/mistralai/mistral-small": "not in OpenRouter's public list on 2026-12-30; no shipped chain seats it"
   }
 }

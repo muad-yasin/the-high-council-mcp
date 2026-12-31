@@ -19,7 +19,8 @@
 
 import { markSpans, evidenceSpans } from './post-quotes.js';
 import { criterionKeyOf } from './objection-ids.js';
-import { criterionIndexOf } from './criteria-ledger.js';
+import { criterionIndexOf, rowCriterionIndex } from './criteria-ledger.js';
+import { FAILED_VERDICT, verdictWord } from './criteria-kinds.js';
 
 // Fenced code blocks, parsed the CommonMark way: an opening fence is 3+ backticks (or tildes),
 // indented at most 3 spaces; the block ends at a line of the SAME character, at least as long,
@@ -144,7 +145,7 @@ export function looksLikeRepoClaim(text) {
  * neither place is still 'unverified'. With no draft given the rule is the old one.
  *
  * `spans` (0.8.4 D14, plan A T7.2/T7.3; WORDING U2-w1): beside `quote_status`, and whether or not the task is checkable, a failure that quotes anything carries `spans: [{ text, located_in }]`: the quote itself, the quoted passages of its problem and
- * its fix, and those of the evidence of the FAILED table row of the same criterion (`rows`: [{ criterion, evidence }], the first row with the same criterion; none from a caller that has no table), each at least 8 characters once
+ * its fix, and those of the evidence of the FAILED table row of the same criterion (`rows`: complete table, one unambiguous binding; none from a caller that has no table), each at least 8 characters once
  * normalised and each once. `located_in` is the first of draft, fenced_source, excerpt, request, criteria that holds the span, else null. The comparison is normQuote (case, emphasis and quote marks do not matter), NOT the
  * quote check's own case-sensitive compare above, so a span can be located while its quote_status says unverified. Marks are record only: nothing is gated or removed, and neither the id nor the stall key reads them.
  * `request` and `criteria` are the task text and the criteria list the seats were given. A row pairs with a failure when both resolve to the same criterion of that list (the pairing normaliseCritique uses), else when the id reads
@@ -168,10 +169,18 @@ export function markFailures(failures, fenced, draft = '', excerpts = [], { requ
   const checkable = source.trim().length > 0 || shown.length > 0;   // 0.8.4 A7: an unfenced task is checkable once an excerpt is visible (the run-stable prompt clause asks for quotes from it)
   const texts = spanTexts({ draft, fenced, excerpts, request, criteria });
   const list = Array.isArray(criteria) ? criteria : [];
-  const sameCriterion = (a, b) => { const ia = list.length ? criterionIndexOf(a, list) : -1; return (ia >= 0 && ia === criterionIndexOf(b, list)) || criterionKeyOf(a) === criterionKeyOf(b); };   // the run's own pairing (src/criteria-ledger.js: both resolve to the same list criterion) or the id's reading of the text
+  // Count every row before filtering the verdict. A duplicate with MET
+  // must not let its FAILED sibling supply evidence for another claim.
+  const table = Array.isArray(rows) ? rows : [];
+  const bound = rowCriterionIndex({ criteria: table }, list);
+  const sameCriterion = (row, label) => {
+    if (!list.length) return criterionKeyOf(row.criterion) === criterionKeyOf(label);
+    return bound.has(row) && bound.get(row) === criterionIndexOf(label, list);
+  };
   const spansOf = f => {   // the quote itself, the quoted passages of the problem and the fix, and the quoted passages of the FAILED table row of the same criterion (the first such row), each once
     if (!marks) return [];
-    const row = (rows || []).find(r => r && sameCriterion(r.criterion, f.criterion));
+    const row = table.find(r => r && typeof r.evidence === 'string' && typeof r.verdict === 'string' &&
+      FAILED_VERDICT.test(verdictWord(r.verdict)) && sameCriterion(r, f.criterion));
     return markSpans([typeof f.quote === 'string' ? f.quote : '', ...evidenceSpans(f.problem), ...evidenceSpans(f.fix), ...evidenceSpans(row?.evidence)], texts);
   };
   return (failures || []).map(({ spans: _earlier, ...f }) => {   // marks are made here, never inherited from an input copy

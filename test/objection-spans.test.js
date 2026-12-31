@@ -54,10 +54,15 @@ test('DIVERGENCE (declared): located_in compares with normQuote (case-insensitiv
   assert.equal(m.spans[0].located_in, 'fenced_source');
 });
 
-test('a FAILED row of the same criterion adds the quoted passages of its evidence (the first such row pairs); a row of another criterion does not; the same span is one entry', () => {
-  const rows = [{ criterion: 'Another criterion.', evidence: 'the "retry loop in the worker" is elsewhere' }, { criterion: 'it names the retry limit', evidence: 'Section two says "retries failed requests up to five times" and "an invented sentence here".' }, { criterion: 'It names the retry limit.', evidence: 'the "second row is ignored entirely"' }];
+test('only a uniquely bound FAILED row supplies evidence to a listed objection', () => {
+  const rows = [{ criterion: 'Another criterion.', evidence: 'the "retry loop in the worker" is elsewhere' }, { criterion: 'C1', verdict: 'FAILED', evidence: 'Section two says "retries failed requests up to five times" and "an invented sentence here".' }, { criterion: 'it names the retry limit', verdict: 'FAILED', evidence: 'the "changed case is ignored entirely"' }];
   const [m] = markFailures([failure({ problem: 'No limit.', fix: '' })], '', DRAFT, [], { rows, criteria: ['It names the retry limit.'] });
   assert.deepEqual(m.spans.map(s => [s.text, s.located_in]), [['retries failed requests up to five times', 'draft'], ['an invented sentence here', null]]);
+  for (const extra of [{ ...rows[1], criterion: 'It names the retry limit.' }, { ...rows[1], verdict: 'MET' }]) {
+    const [ambiguous] = markFailures([failure({ problem: 'No limit.', fix: '' })], '', DRAFT, [],
+      { rows: [...rows, extra], criteria: ['It names the retry limit.'] });
+    assert.equal(ambiguous.spans, undefined);
+  }
 });
 
 test('spans exist whether or not the task is checkable (no fenced source, no excerpt: no quote_status, but the marks), and are absent when a failure quotes nothing', () => {

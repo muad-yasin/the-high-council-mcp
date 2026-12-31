@@ -11,7 +11,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runChain, setPromptSpy, setCache, setBudget, setSpendFinish, setNoMoneySitting } from '../src/chain.js';
+import { runChain, setPromptSpy, setCache, setBudget, setSpendFinish, setNoMoneySitting, setOutboundScan } from '../src/chain.js';
 import { setHeldForTest } from '../src/held-roles.js';
 import { reportJsonShape } from '../src/report-shape.js';
 import { finishedRunState, deriveRunStatus, runResumability } from '../src/run-status.js';
@@ -281,6 +281,16 @@ for (const [name, opts] of [['phase after (the loop ran to its end, not agreed)'
   });
 }
 
+test('a finish at a scan pause after the rounds does not attribute a skipped rewrite to the spending limit', async t => {
+  t.after(() => setOutboundScan({}));
+  setOutboundScan({ allow: false, finish: false, atOnce: true, endsOnSecret: true });
+  const { report } = await run({ scripted: lowScript, misses: ['dispute'] });
+  assert.equal(report.dispute.ran, true);
+  assert.ok(report.dispute.open_objections.length);
+  assert.equal(report.stages_not_run.find(s => s.label === 'dispute')?.reason, 'finished_at_once');
+  assert.equal(report.dispute.rewrite_not_run, undefined);
+});
+
 test('FS-14 (the dispute record when its rewrite was not made): the open objections are recorded all the same, the record says the rewrite was not made for the spending limit, and the call is named', async () => {
   let r; try { r = await run({ scripted: lowScript, misses: ['dispute'], extra: { dispute: { enabled: true, stall_rounds: 2 } } }); } catch (e) { assert.fail(`premise: the fixture must return (${e?.constructor?.name}: ${String(e?.message).slice(0, 160)})`); }
   assert.equal(r.report.dispute?.ran, true); assert.equal(r.report.dispute?.rewrite_not_run, 'spending_limit');
@@ -473,6 +483,48 @@ async function stubFixture() {
   });
   return { srv, work, run, count: () => requests, runDir: join(work, 'runs', ID) };
 }
+
+
+test('the saved one-limit raise states the finish before payment approval, then changes on continue', async () => {
+  const f = await stubFixture();
+  const file = join(f.work, 'chains', 'c.json');
+  const stub = JSON.parse(readFileSync(file, 'utf8')).seats.handoff;
+  const { spendFinishNote, spendFinishContinuedNote } = await import('../src/spend-finish.js');
+  const { FINISH_NOTE_PREFIX } = await import('../src/cap-screen.js');
+  const screen = id => readFileSync(join(f.runDir, readGateAnswer(f.runDir, id).gate.text), 'utf8');
+  const notes = id => screen(id).split('\n').filter(l => l.startsWith(FINISH_NOTE_PREFIX));
+  try {
+    const seats = { ...CHAIN.seats,
+      criteria: { provider: 'mock', model: 'mock-criteria' },
+      builder: { provider: 'mock', model: 'mock-builder', lab: 'author' },
+      reviser: { provider: 'external', model: 'claude-code-session', lab: 'author' },
+      critics: [{ ...stub, lab: 'l1', layer: 1 }, ...CHAIN.seats.critics.slice(1)] };
+    writeFileSync(file, JSON.stringify({ ...CHAIN, name: 'c', seats }));
+    const first = await f.run(['--chain', 'c', '--task', 'tasks/x.md', '--run-id', ID]);
+    assert.equal(first.status, 21, first.out);
+    assert.deepEqual(notes(gatesOf(f.runDir).at(-1)), []);
+    typeCap(f.runDir, '0.001');
+    const again = (...args) => f.run(['--resume', f.runDir, ...args]);
+    const stopped = await again();
+    assert.equal(stopped.status, 4, stopped.out);
+    const stop = JSON.parse(readFileSync(join(f.runDir, 'STOPPED-budget.json'), 'utf8'));
+    assert.equal(stop.phase, 'loop', stopped.out);
+    const finish = await again('--finish');
+    assert.equal(finish.status, 4, finish.out);
+    const pending = await again();
+    assert.equal(pending.status, 21, pending.out);
+    const id = gatesOf(f.runDir).at(-1);
+    assert.deepEqual(notes(id), [FINISH_NOTE_PREFIX + spendFinishNote(stop.stoppedAt).trim()]);
+    assert.equal((await again()).status, 21);
+    assert.equal(gatesOf(f.runDir).at(-1), id, 'unchanged wait reuses the same screen');
+    const changed = await again('--continue');
+    assert.equal(changed.status, 21, changed.out);
+    const next = gatesOf(f.runDir).at(-1);
+    assert.notEqual(next, id);
+    assert.deepEqual(notes(next), [FINISH_NOTE_PREFIX + spendFinishContinuedNote.trim()]);
+    assert.equal(f.count(), 0, 'no permission for a paid call yet');
+  } finally { f.srv.close(); }
+});
 
 test('FS-15 (the one-typed-limit branch, a real keyed seat on a counting stub): the stop comes at the handoff after the rounds; --finish-now ENDS the run with ZERO requests to the stub, the ledger\'s limit kept in force (a planted run.json figure is not), no HANDOFF.md, the kept limit on the report; an unreadable ledger and a folder with no ledger limit REFUSE the command with the sentence that says what the person can still do', async () => {
   const f = await stubFixture();

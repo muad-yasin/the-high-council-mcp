@@ -19,8 +19,8 @@ import { setUserPrices, resetUserPrices } from '../src/price-table.js';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 afterEach(() => { resetUserPrices(); resetProviderPreference(); });
 
-// qwen/qwen3.7-plus: shipped row 0.4 / 1.6 (src/pricing.json).
-const ROW = { prompt: 0.4, completion: 1.6 };
+// qwen/qwen3.7-plus: its shipped row (src/pricing.json), READ from the table (CHANGED 8 Dec 2026, price refresh: OLD the literal 0.4 / 1.6, which the refresh lowered to 0.32 / 1.28 under the 0.8.5 rule for tier-driven rows. WHY: the tests are about how the pin is built from the row, not about the row's figure; reading it keeps them true across refreshes.).
+const ROW = (() => { const r = JSON.parse(readFileSync(new URL('../src/pricing.json', import.meta.url), 'utf8'))['openrouter/qwen/qwen3.7-plus']; return { prompt: r.in, completion: r.out }; })();
 const OPEN_INFERENCE = 'open-inference';   // the literal slug, pinned here on purpose: the test does not read it from the code it checks
 const seatOf = (extra, model = 'qwen/qwen3.7-plus') => ({ provider: 'openrouter', model, lab: 'qwen-pin', maxTokens: 500, ...(extra === undefined ? {} : { extra }) });
 
@@ -76,7 +76,7 @@ test('PP-5: the cap prices a call at max(row, the seat\'s own pin) per field: a 
   assert.ok(raised > plain, 'a pin above the row raises it');
   assert.ok(Math.abs(raised - ((1000 / 1e6) * 2 + (1000 / 1e6) * 8)) < 1e-12, 'per field: prompt 2, completion 8 over 1000 input and 1000 output tokens');
   const onlyOut = worstCaseOf('openrouter', 'qwen/qwen3.7-plus', { ...args, pin: { completion: 8 } }).usd;
-  assert.ok(Math.abs(onlyOut - ((1000 / 1e6) * 0.4 + (1000 / 1e6) * 8)) < 1e-12, 'one field only');
+  assert.ok(Math.abs(onlyOut - ((1000 / 1e6) * ROW.prompt + (1000 / 1e6) * 8)) < 1e-12, 'one field only');
   assert.deepEqual(ownPinOf(seatOf({ provider: { max_price: { prompt: 2, completion: -1 } } })), { prompt: 2 }, 'only finite numbers above 0 count');
   const viaSeat = projectAttemptsTokens(seatOf({ provider: { max_price: { prompt: 2, completion: 8 } } }), { inputTokens: 1000, maxTokens: 1000 }).first;
   assert.ok(Math.abs(viaSeat - raised) < 1e-12, 'projectAttemptsTokens reads the seat\'s own pin');
@@ -86,7 +86,7 @@ test('PP-6: a project\'s price row can only RAISE the pin (the effective row is 
   const dir = mkdtempSync(join(tmpdir(), 'pin-user-'));
   writeFileSync(join(dir, 'pricing.user.json'), JSON.stringify({ 'openrouter/qwen/qwen3.7-plus': { in: 1, out: 1 } }));
   setUserPrices(dir);
-  assert.deepEqual(pinnedExtra(seatOf(), undefined).provider.max_price, { prompt: 1, completion: 1.6 });
+  assert.deepEqual(pinnedExtra(seatOf(), undefined).provider.max_price, { prompt: Math.max(1, ROW.prompt), completion: Math.max(1, ROW.completion) });
   assert.deepEqual(priceOf('openrouter', 'qwen/qwen3.7-plus'), { ...priceOf('openrouter', 'qwen/qwen3.7-plus') }, 'the effective row is what the pin reads');
 });
 
@@ -118,9 +118,9 @@ test('PP-8: the README says what the pin is (spend-cap section) and what has not
 });
 
 test('PP-9: a max_price field the user did not set as a finite number above 0 is filled from the row; the valid fields win exactly and every other key passes through', async () => {
-  assert.deepEqual(pinnedExtra(seatOf(), { provider: { max_price: { prompt: 2 } } }).provider.max_price, { prompt: 2, completion: 1.6 }, 'completion missing');
-  assert.deepEqual(pinnedExtra(seatOf(), { provider: { max_price: { completion: 3 } } }).provider.max_price, { prompt: 0.4, completion: 3 }, 'prompt missing');
-  assert.deepEqual(pinnedExtra(seatOf(), { provider: { max_price: { prompt: '9', completion: -1, request: 5 } } }).provider.max_price, { prompt: 0.4, completion: 1.6, request: 5 }, 'malformed fields replaced, request kept');
+  assert.deepEqual(pinnedExtra(seatOf(), { provider: { max_price: { prompt: 2 } } }).provider.max_price, { prompt: 2, completion: ROW.completion }, 'completion missing');
+  assert.deepEqual(pinnedExtra(seatOf(), { provider: { max_price: { completion: 3 } } }).provider.max_price, { prompt: ROW.prompt, completion: 3 }, 'prompt missing');
+  assert.deepEqual(pinnedExtra(seatOf(), { provider: { max_price: { prompt: '9', completion: -1, request: 5 } } }).provider.max_price, { prompt: ROW.prompt, completion: ROW.completion, request: 5 }, 'malformed fields replaced, request kept');
   assert.deepEqual(pinnedExtra(seatOf(), { provider: { max_price: {} } }).provider.max_price, ROW, 'empty object');
   assert.deepEqual(pinnedExtra(seatOf(), { provider: { max_price: { prompt: 0, completion: NaN } } }).provider.max_price, ROW, 'zero and NaN are not a price');
   const complete = { provider: { max_price: { prompt: 0.01, completion: 0.01 } } };
@@ -128,7 +128,7 @@ test('PP-9: a max_price field the user did not set as a finite number above 0 is
   assert.deepEqual(pinnedExtra(seatOf(), complete), { provider: { max_price: { prompt: 0.01, completion: 0.01 }, ignore: [OPEN_INFERENCE] } }, 'a complete user pin is sent exactly as typed, even below the row, with the block added');
   assert.equal(JSON.stringify(complete), completeBefore, 'the typed object is not written');
   const { body } = await sentBody(seatOf({ provider: { zdr: true, max_price: { prompt: 2 } } }));
-  assert.deepEqual(body.provider, { zdr: true, max_price: { prompt: 2, completion: 1.6 }, ignore: [OPEN_INFERENCE] }, 'the request carries the completed pin');
+  assert.deepEqual(body.provider, { zdr: true, max_price: { prompt: 2, completion: ROW.completion }, ignore: [OPEN_INFERENCE] }, 'the request carries the completed pin');
   const seat = seatOf({ provider: { max_price: { prompt: 2 } } }); const before = JSON.stringify(seat); pinnedExtra(seat, seat.extra);
   assert.equal(JSON.stringify(seat), before, 'the seat is not written');
 });

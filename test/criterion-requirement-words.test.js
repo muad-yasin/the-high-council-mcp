@@ -1,6 +1,5 @@
-// PR #2 fix unit, item 8 (Sol: "a concrete weakness in criterion identity matching"): a judge's table row that differs from its criterion in a word that decides the requirement (a negation, a bound such as at least / at most, a number) names NO
-// criterion, whether the row is read by its text (`names`) or by its position (`byPosition`, guard G6). A retyped row that only drops or swaps a filler word still counts (ROADMAP item 151: the looser match exists because retyped tables lost whole sign-offs).
-// Pure and $0. The three cases are Sol's own.
+// Item 194. Keep the historical word comparison separate from decisive
+// sign-off. Identity requires a canonical quotation or an allowed bare ID.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as ledger from '../src/criteria-ledger.js';
@@ -26,32 +25,33 @@ for (const [name, criterion, retyped] of SOL) {
   });
 }
 
-test('the dropped-words match too: a "not" dropped from a criterion of 8 words or more is not the criterion; a row that only TRIMS a long criterion (the contained-text rule) still is, as before', () => {
+test('neither a dropped negation nor a trim losing a bound identifies a criterion for sign-off', () => {
   const long = 'The plan must not write secret tokens into the run log files';
   const dropped = 'The plan must write secret tokens into the run log files';
   assert.equal(criterionIndexOf(dropped, [long]), -1, 'wordsDropped: one word removed in order, but it is the negation');
   assert.equal(gapOf(long, dropped)?.kind, 'missing_rows');
   const trimmed = 'The worker must retry failed requests, but not more than three times in a row';
-  assert.equal(criterionIndexOf('The worker must retry failed requests', [trimmed]), 0, 'a judge trimming a long criterion keeps naming it (the tail holds "not": unchanged, 13% of real table rows are trimmed)');
+  assert.equal(criterionIndexOf('The worker must retry failed requests', [trimmed]), -1);
+  assert.equal(ledger.historicalObjectionIndex('The worker must retry failed requests', [trimmed]), 0);
 });
 
-test('with several criteria: the position reading refuses a table in which one row says the opposite, and still reads the table when the rows differ only in filler', () => {
+test('position never authorizes a different requirement, even a likely filler change', () => {
   const C = ['The plan names an owner for every step.', 'The worker must not write secret tokens to any log.', 'The retry limit is at most three attempts.'];
   const swapped = ['Restated names an owner for every step.', 'Restated must write secret tokens to any log.', 'Restated retry limit is at most three attempts.'];
   assert.equal(signoffTableGap(signOff(swapped.map(t => row(t))), C)?.kind, 'missing_rows', 'row 2 lost its "not"');
   const filler = ['Restated names an owner for every step.', 'Restated must not write secret tokens to any log.', 'Restated retry limit is at most three attempts.'];
-  assert.equal(signoffTableGap(signOff(filler.map(t => row(t))), C), null, 'GREEN control: only the first word was retyped');
+  assert.deepEqual(signoffTableGap(signOff(filler.map(t => row(t))), C)?.criterion_ids, ['C1','C2','C3']);
   const bound = ['Restated names an owner for every step.', 'Restated must not write secret tokens to any log.', 'Restated retry limit is at least three attempts.'];
   assert.equal(signoffTableGap(signOff(bound.map(t => row(t))), C)?.kind, 'missing_rows', 'row 3 says at least for at most');
 });
 
-test('GREEN control (ROADMAP item 151): a retyped criterion with a dropped or swapped filler word, a number written as a digit, a list number and an id all still count', () => {
+test('former loose matches are unresolved for sign-off, IDs and formatted exact text still count', () => {
   const C1 = 'The plan shows a declared model as declared rather than as verified in the final summary table';
-  assert.equal(gapOf(C1, 'The plan shows a declared model as declared rather than verified in the final summary table'), null, 'the debate run that lost a sign-off to "rather than verified"');
+  assert.ok(gapOf(C1, 'The plan shows a declared model as declared rather than verified in the final summary table'));
   const C2 = 'The worker retries failed requests up to three times before it stops';
-  assert.equal(gapOf(C2, 'The worker retries failed requests up to 3 times before it stops'), null, 'a number as a digit is the same number');
-  assert.equal(gapOf(C2, 'The worker retries failed requests up to three times, then it stops'), null, 'a changed filler word');
-  assert.equal(signoffTableGap(signOff([row('1. The worker retries failed requests up to 3 times before it stops')]), [C2]), null, 'a leading list number is a position, not a number of the requirement');
+  assert.ok(gapOf(C2, 'The worker retries failed requests up to 3 times before it stops'));
+  assert.ok(gapOf(C2, 'The worker retries failed requests up to three times, then it stops'));
+  assert.ok(signoffTableGap(signOff([row('1. The worker retries failed requests up to 3 times before it stops')]), [C2]));
   assert.equal(gapOf(C2, 'C1'), null, 'the id itself');
 });
 
@@ -62,4 +62,49 @@ test('sameRequirementWords: negations are one class, bounds count as themselves,
   assert.equal(ledger.sameRequirementWords('three attempts', '30 attempts'), false);
   assert.equal(ledger.sameRequirementWords('the retry limit', 'the retry limit of five'), true, 'a number only added (or only dropped) is left to the other rules');
   assert.equal(ledger.sameRequirementWords('Restated plan states what it chose and why it lost without any reviewer saying so and when', 'The plan does not state what it chose and why it lost without any reviewer saying so'), true, 'a heavily reworded row has no word-for-word pair: the position reading stands, as before');
+});
+
+const conflicts = [
+  ['Never send private drafts to the public board', 'Send private drafts to the public board'],
+  ['Send files only to the project owner', 'Never send files only to the project owner'],
+  ['The service permits a maximum of 20', 'The service permits a maximum of 2'],
+  ['Allow at most 5.2', 'Allow at most 5'],
+  ['The worker must wait 5 seconds', 'The worker must wait -5 seconds'],
+  ['3.5 seconds are allowed for retry', '4.5 seconds are allowed for retry'],
+  ['The service must preserve the order', 'C2. The service must preserve the order'],
+  ['The service must preserve the order', 'Criterion 2: The service must preserve the order'],
+  ['The service must preserve the order', 'C2 The service must preserve the order'],
+  ['Never send private drafts to the public board', 'C1: Send private drafts to the public board'],
+];
+
+for (const [criterion, other] of conflicts) {
+  test('a different requirement or explicit id cannot claim the verdict or evidence for C1 (' + other + ')', () => {
+    const reply = signOff([row(other)]);
+    const list = [criterion];
+    assert.equal(criterionIndexOf(other, list), -1);
+    assert.deepEqual(signoffTableGap(reply, list)?.criterion_ids, ['C1']);
+    assert.equal(rowCriterionIndex(reply, list).size, 0);
+    assert.deepEqual(ledger.metEvidenceFor(reply, list, 0), []);
+    assert.deepEqual(outsideCriteriaRows(reply, list), [other]);
+  });
+}
+
+test('two rows cannot turn a repeated explicit id into approval for two different checks', () => {
+  const criteria = ['The worker waits five seconds for each request', 'The sender logs each outage.'];
+  const reply = signOff([row('C2. ' + criteria[0]), row('C2')]);
+  assert.deepEqual(signoffTableGap(reply, criteria)?.criterion_ids, ['C1','C2']);
+  assert.deepEqual(ledger.metEvidenceFor(reply, criteria, 0), []);
+  assert.deepEqual(ledger.metEvidenceFor(reply, criteria, 1), []);
+});
+
+test('matching IDs and list markers preserve a leading decimal, substitutions and extensions need review', () => {
+  const label = '3.5 seconds are allowed for retry';
+  for (const prefix of ['', '1. ', '(1) ', 'C1. ', 'Criterion 1: ']) {
+    assert.equal(criterionIndexOf(prefix + label, [label]), 0, prefix);
+    assert.equal(gapOf(label, prefix + label), null, prefix);
+  }
+  assert.equal(gapOf(label, 'C1'), null);
+  const title = 'Keep exactly three copies of the archive';
+  assert.ok(gapOf(title, 'C1. Keep exactly 3 copies of the archive'));
+  assert.ok(gapOf(title, title + ' (see section 4)'));
 });

@@ -5,7 +5,9 @@
 // An AGREED run that was finished at once with the owed read not made (FS-2 at a spending stop, FN-5c at the final-read stop) says so in the block: the ending line carries the run status line's clause ("on the signed draft; the delivered text differs ...") where the text changed after the sign-off, then the final-read block's own sentence ("... did not read the final plan."), joined by punctuation only. Both are words THC already prints; no new sentence.
 // Refused, nothing written: a run with no handling session, a run that has not ended, a run that already has a block, a deliverable that is no longer the one the run wrote, a text that is empty, too long or carries control or hidden characters.
 // Exit 0 recorded, 2 refused (nothing written), 1 recorded in the sidecar but the files could not be updated, 13 the run folder is locked.
-import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, statSync, writeSync, unlinkSync } from 'node:fs';
+import { hasRoute } from './route-store.js';
+import { closeSync, existsSync, openSync, readFileSync, renameSync, statSync, unlinkSync } from 'node:fs';
+import { writeAndSync } from './atomic-publication.js';
 import { join, resolve } from 'node:path';
 import { held } from './held-roles.js';
 import { hasHandlingSession } from './ending.js';
@@ -31,7 +33,7 @@ export function summaryProblem(text) {
 function writeAtomic(path, text) {
   const tmp = `${path}.tmp-${process.pid}`;
   const fd = openSync(tmp, 'w');
-  try { writeSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
+  try { writeAndSync(fd, text); } finally { closeSync(fd); }
   try { renameSync(tmp, path); } catch (e) { try { unlinkSync(tmp); } catch { /* already gone */ } throw e; }
 }
 
@@ -44,6 +46,7 @@ export function summaryAddCommand(positional, { work = process.cwd(), summaryFil
   if (!runArg || extra !== undefined) { err(USAGE); return 2; }
   if (typeof summaryFile !== 'string') { out(USAGE); out(''); out(instruction()); return 0; }   // the usage and the held instruction the session writes from
   const runDir = resolve(work, runArg);
+  if (hasRoute(runDir)) { err('Unsupported run revision'); return 2; }
   const shownRun = terminalSafe(runArg);
   if (!existsSync(join(runDir, 'run.json'))) { err(`summary-add: ${shownRun} is not a run folder. Nothing was written.`); return 2; }   // A-DRAFT
   const reportPath = join(runDir, 'report.json'); const planPath = join(runDir, 'deliverable.md');

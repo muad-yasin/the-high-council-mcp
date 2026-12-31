@@ -112,11 +112,11 @@ test('a punctuated FAILED-shaped row is a failure in the parser, with or without
   assert.equal(isMetVerdict('Met.'), true, 'the checkable-criterion counter reads it the same way');
 });
 
-test('two rows for one criterion: every one of them must say MET or FAILED, in either order', () => {
+test('two rows for one criterion never authorize a sign-off, in either order', () => {
   const dup = (a, b) => ({ meets: true, criteria: [...CRITERIA.map(criterion => ({ criterion, verdict: 'MET', evidence: 'q' })), { criterion: CRITERIA[1], verdict: a, evidence: 'q' }, { criterion: CRITERIA[1], verdict: b, evidence: 'q' }] });
-  assert.equal(signoffTableGap(dup('MET', 'UNCHECKED'), CRITERIA)?.kind, 'unreadable_verdict');
-  assert.equal(signoffTableGap(dup('UNCHECKED', 'MET'), CRITERIA)?.kind, 'unreadable_verdict');
-  assert.equal(signoffTableGap(dup('MET', 'MET'), CRITERIA), null);
+  for (const [a,b] of [['MET','UNCHECKED'],['UNCHECKED','MET'],['MET','MET']]) {
+    assert.deepEqual(signoffTableGap(dup(a,b), CRITERIA)?.criterion_ids, ['C2']);
+  }
 });
 
 test('3b: a padded or re-cased objection id is the same objection (an unquoted withdrawal under it is refused and carried, not dropped)', () => {

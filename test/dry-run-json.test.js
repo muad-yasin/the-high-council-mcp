@@ -165,6 +165,22 @@ test('MCP dry_run: json true returns the JSON document, absent returns the text'
   const asJson = JSON.parse(await mcpCall(dir, { name: 'dry_run', arguments: { chain: 'mock-budget', json: true } }));
   assert.equal(asJson.kind, 'dry-run');
   assert.equal(asJson.chain, 'mock-budget');
+  assert.ok(!Object.hasOwn(asJson, 'planningForecast'));
   const asText = await mcpCall(dir, { name: 'dry_run', arguments: { chain: 'mock-budget' } });
   assert.match(asText, /TOTAL/);
+});
+
+test('MCP dry_run carries the same additional planning scenario in text and JSON', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'thc-plan-mcp-'));
+  const call = (json, rounds) => mcpCall(dir, { name: 'dry_run', arguments: { chain: 'plan-medium-council', json, rounds } });
+  const doc = JSON.parse(await call(true));
+  assert.ok(doc.planningForecast.typical.totalUsd > 0);
+  assert.equal(doc.planningForecast.taskAssumed, true);
+  assert.deepEqual(doc.planningForecast, JSON.parse(dry(['--chain', 'plan-medium-council'], { HOME: dir, ...malformedProviderKeys() }, dir).stdout).planningForecast);
+  const bounded = JSON.parse(await call(true, 1));
+  assert.deepEqual(bounded.planningForecast.long.passes, [4, 1.5, 1]);
+  assert.equal(bounded.planningForecast.long.totalUsd, bounded.planningForecast.short.totalUsd);
+  assert.equal(bounded.previewReads.upper, 1);
+  assert.match(await call(false, 1), /all scenarios limited to one top-layer read/);
+  assert.ok((await call(false)).includes('Rough planning cost $' + doc.planningForecast.typical.totalUsd.toFixed(2)));
 });

@@ -102,3 +102,48 @@ test('submit_stage hands back the same resume answer, so a planted lock is split
     holderIsUntrusted: named.includes('lock_holder') && JSON.stringify(a.lock_holder).includes(PLANT),
   }, { outsideUntrusted: [], holderIsUntrusted: true }, JSON.stringify(a));
 });
+
+// The answer might be refused by submission itself, before auto-resume.
+// Identity and the absence of a write must agree at all three boundaries.
+for (const kind of ['local', 'remote', 'unreadable', 'unknown']) {
+  test('two simultaneous submissions and direct resumes leave a busy run untouched: ' + kind, async () => {
+    const { statSync } = await import('node:fs');
+    const { dir, id, work } = pausedRun();
+    const stage = readdirSync(dir).find(f => /^NEEDS-.*\.md$/.test(f)).slice(6, -3);
+    const holder = kind === 'local' ? { pid: process.pid, host: hostname(), at: 'during the check' }
+      : kind === 'remote' ? { pid: 41, host: 'another-box', at: 'earlier' } : null;
+    const body = holder ? JSON.stringify(holder) : kind === 'unknown'
+      ? JSON.stringify({ pid: '?', host: '?', at: '?' }) : '{';
+    writeFileSync(join(dir, '.council.lock'), body);
+    const snapshot = () => readdirSync(dir, { recursive: true }).sort().map(name => {
+      const file = join(dir, name);
+      const stat = statSync(file, { bigint: true });
+      return [name, stat.ino, stat.mtimeNs, stat.isFile() && readFileSync(file)];
+    });
+    const before = snapshot();
+    const submit = content => mcp(work, [{ name: 'submit_stage', arguments: { run: id, stage, content } }]);
+    const replies = await Promise.all([submit('First proposal.'), submit('Second proposal.'),
+      mcp(work, [{ name: 'resume_run', arguments: { run: id } }])]);
+    assert.deepEqual(snapshot(), before);
+    const attempt = spawnSync(process.execPath, [cli, '--resume', join('runs', id), '--max-usd', 'none'],
+      { cwd: work, env: { PATH: process.env.PATH, HOME: work, ...malformedProviderKeys() }, encoding: 'utf8' });
+    assert.equal(attempt.status, 13, attempt.stdout + attempt.stderr);
+    assert.ok(attempt.stderr.includes(LOCK_TAIL(id)));
+    assert.deepEqual(snapshot(), before);
+    for (const [result] of replies) {
+      const a = payload(result);
+      assert.equal(a.resumed, false);
+      assert.equal(a.run, id);
+      assert.equal(a.written, undefined);
+      assert.ok(a.error.includes(LOCK_TAIL(id)));
+      assert.equal(a.error.includes('poll run_status'), kind === 'local');
+      if (holder) {
+        assert.deepEqual(a.lock_holder, holder);
+        assert.ok(a.untrusted_fields.includes('lock_holder'));
+      } else {
+        assert.ok(!Object.hasOwn(a, 'lock_holder'));
+        assert.ok(a.error.includes('not known who holds it'));
+      }
+    }
+  });
+}

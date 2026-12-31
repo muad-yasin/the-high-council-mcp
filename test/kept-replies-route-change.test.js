@@ -77,6 +77,21 @@ function pausedFolder() {
 }
 // re-stamp every record: a stored prompt no prompt has, and either a route (written on another route, SAME code) or an older version (written by an earlier THC)
 function restamp(runDir, { route = null, version = null }) {
+  if (version) {
+    // KR-2 models an earlier asking sitting. Changing only its prompts and
+    // replies creates a conflicting request, covered by stale-wording.test.js.
+    const file = join(runDir, 'run.json');
+    const run = readJson(file);
+    assert.equal(run.sittings.length, 1);
+    const [asking] = run.sittings;
+    const pending = readJson(join(runDir, 'panel-1-l2.prompt.json'));
+    assert.equal(pending.writtenBy.sitting, 1);
+    assert.equal(pending.writtenBy.version, asking.version);
+    assert.notEqual(asking.version, version);
+    asking.version = version;
+    delete asking.code_sha256;
+    writeFileSync(file, JSON.stringify(run));
+  }
   for (const f of readdirSync(runDir).filter(x => /\.(usage|prompt)\.json$/.test(x))) {
     const j = readJson(join(runDir, f));
     if (j.promptHash) j.promptHash = 'f'.repeat(16);

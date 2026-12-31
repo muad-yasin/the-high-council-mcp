@@ -10,6 +10,7 @@
 import { claimComposed } from '../return-path.js';
 import { z } from 'zod';
 import { trustedRunDir } from '../run-files.js';
+import { hasRoute } from '../route-store.js';
 import { checkContract, loadCurrent, requestAmendment, amendedLine, REASON_MAX_CHARS } from '../contract-record.js';
 import { MAX_TEXT_CHARS } from '../contract-lint.js';
 
@@ -31,6 +32,7 @@ export function registerContractTools(server, { runsDir }) {
   }, async ({ run }) => {
     const g = trustedRunDir(runsDir, run);
     if (g.refusal) return failed('no_such_run', g.refusal);
+    if (hasRoute(g.dir)) return failed('no_such_run', 'Unsupported run revision');
     const cur = loadCurrent(g.dir);
     if (cur.problem) return failed('contract_unreadable', cur.problem, 'tell the person: the contract of this run does not read, so do not work from it');
     if (cur.none) { const refusal = failed('no_contract', `run ${run} has no locked contract`, 'a person locks one with council contract lock'); claimComposed('isError', refusal.content[0].text); return refusal; }   // F3: the sentence is the server's own words; `run` is checked against RUN above (a claim lives in src/return-path.js's per-call store)
@@ -63,6 +65,7 @@ export function registerContractTools(server, { runsDir }) {
   }, async ({ run, version, obligation_id, reason, proposed_text }) => {
     const g = trustedRunDir(runsDir, run);
     if (g.refusal) return failed('no_such_run', g.refusal);
+    if (hasRoute(g.dir)) return failed('no_such_run', 'Unsupported run revision');
     const r = requestAmendment(g.dir, { version, obligation_id, reason, proposed_text });
     if (!r.ok) return failed(r.code, r.message, ['stale_version', 'no_such_obligation', 'no_contract'].includes(r.code) ? 'call contract_read and ask again against what it says' : undefined);
     return asText({

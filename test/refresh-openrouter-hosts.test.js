@@ -278,20 +278,22 @@ test('RFU-4: --list-hosts prints every endpoint with its precision, context leng
   assert.match(r.stdout, /vendor\/alpha {2}fff .* max unpublished /);
 });
 
-test('RFU-5: a TIER-DRIVEN row (the dearest prompt-size tier gives another figure than the base prices) is HELD at today\'s figure and marked in its block; the host picture still records the dearest tier, and a host-driven row beside it is applied', () => {
+// CHANGED ACCEPTED TEST (0.8.5, owner's yes 8 Dec 2026, ROADMAP 206). OLD: a tier-driven row was HELD: its base counted the higher of today's figure and the dearest eligible host at base price, never lowered, and its tier was "not yet counted". NEW: its base is the dearest eligible host at base price in BOTH directions, and its tier part is the row's `tiers`, which the spend cap and the price pin read at each call's prompt size (wired in 0.8.4 unit 4d). WHY: the held base counted every short prompt at an old, higher figure (Claude Haiku 5.5 at its long-prompt rate).
+test('RFU-5: a TIER-DRIVEN row (the dearest prompt-size tier gives another figure than the base prices) is set to the dearest eligible host at BASE price, lowered too, and marked in its block; the host picture still records the dearest tier, and a host-driven row beside it is applied', () => {
   const eps = [ep('Tiered', 'tiered', 0.1, 0.5, 400000, { pricing: { prompt: String(0.1 / 1e6), completion: String(0.5 / 1e6), overrides: [{ min_prompt_tokens: 100000, prompt: String(0.5 / 1e6), completion: String(2.5 / 1e6) }] } }), ep('Plain', 'plain', 0.2, 0.9, 400000)];
   const rows = { ...ROWS, 'openrouter/vendor/gamma': { in: 0.05, out: 0.2, _source: 'fixture gamma' } };
   const dir = tree({ rows, endpoints: { 'vendor__alpha.json': { data: { endpoints: eps } }, 'vendor__gamma.json': { data: { endpoints: GAMMA } } }, pages: {} });
   const r = runToday(dir);
   assert.equal(r.status, 0, r.stderr);
   const t = rowsOf(dir);
-  assert.deepEqual([t['openrouter/vendor/alpha'].in, t['openrouter/vendor/alpha'].out], [0.3, 1.2], 'the tier part is held, and the base-price dearest host (0.2/0.9) is below today\'s figure');
+  assert.deepEqual([t['openrouter/vendor/alpha'].in, t['openrouter/vendor/alpha'].out], [0.2, 0.9], 'the base is the base-price dearest host (0.2/0.9), lowered from today\'s 0.3/1.2');
+  assert.deepEqual(t['openrouter/vendor/alpha'].tiers, [{ from: 100000, in: 0.5, out: 2.5 }], 'the tier part is the row\'s tiers');
   assert.equal(t['openrouter/vendor/alpha'].hosts.tier_driven, true);
   assert.deepEqual(t['openrouter/vendor/alpha'].hosts.in, { low: 0.2, median: 0.35, high: 0.5 }, 'the picture still records the dearest tier');
-  assert.match(r.stdout, /vendor\/alpha: file 0\.3\/1\.2 HELD \(tier part: the dearest tier is 0\.5\/2\.5: no single figure prices it right; the tier is recorded in the row's tiers and not yet counted; the base-price dearest host is 0\.2\/0\.9, not above today's figure\)/);
+  assert.match(r.stdout, /vendor\/alpha: file 0\.3\/1\.2 -> 0\.2\/0\.9 \(the dearest eligible host at base price; the dearest tier is 0\.5\/2\.5, recorded in the row's tiers and counted at each call's prompt size\).*LOWERED {2}evidence vendor__alpha\.json/);
   assert.deepEqual([t['openrouter/vendor/gamma'].in, t['openrouter/vendor/gamma'].out], [0.9, 3], 'a host-driven row beside it is applied');
   assert.equal(t['openrouter/vendor/gamma'].hosts.tier_driven, undefined);
-  assert.doesNotMatch(t['openrouter/vendor/alpha']._source, /counted price set/, 'a held row gets no _source line');
+  assert.match(t['openrouter/vendor/alpha']._source, /counted price set to the dearest eligible host at base price 0\.2\/0\.9 per Mtok \(2 hosts; its price tier is in the row's tiers, counted at each call's prompt size\), was 0\.3\/1\.2/, 'a moved base gets its dated _source line');
   const l = spawnSync(process.execPath, [SCRIPT, 'models.json', '--endpoints', 'ep', '--list-hosts'], { cwd: dir, env: { ...process.env, PRICING_CHECKED_AT: '2099-01-01' }, encoding: 'utf8' });
   assert.match(l.stdout, /tiered +fp8 +ctx 262144 +max 400000 +0\.5\/2\.5 +\(base 0\.1\/0\.5; tier from 100000 tokens 0\.5\/2\.5\)/);
 });
@@ -309,17 +311,18 @@ test('RFU-6: ANY write that reads a saved folder is refused when the folder\'s s
   assert.equal(readFileSync(join(dir, 'src', 'pricing.json'), 'utf8'), before, 'the stamp date does not move backwards');
 });
 
-test('RFU-7: a tier-driven row still takes the HOST part: it counts the higher of today\'s figure and the dearest eligible host at BASE price (never the tier, never lowered), with a dated _source line and the evidence file', () => {
+// CHANGED ACCEPTED TEST (0.8.5, owner's yes 8 Dec 2026, ROADMAP 206). OLD: a tier-driven row was HELD: its base counted the higher of today's figure and the dearest eligible host at base price, never lowered, and its tier was "not yet counted". NEW: its base is the dearest eligible host at base price in BOTH directions, and its tier part is the row's `tiers`, which the spend cap and the price pin read at each call's prompt size (wired in 0.8.4 unit 4d). WHY: the held base counted every short prompt at an old, higher figure (Claude Haiku 5.5 at its long-prompt rate).
+test('RFU-7: a tier-driven row takes the dearest eligible host at BASE price on each side (never the tier; raised or lowered), with a dated _source line and the evidence file', () => {
   const eps = [ep('Tiered', 'tiered', 0.1, 0.5, 400000, { pricing: { prompt: String(0.1 / 1e6), completion: String(0.5 / 1e6), overrides: [{ min_prompt_tokens: 100000, prompt: String(0.5 / 1e6), completion: String(2.5 / 1e6) }] } })];
   const rows = { ...ROWS, 'openrouter/vendor/alpha': { in: 0.05, out: 0.7, _source: 'fixture' } };   // input below the base host, output above it
   const dir = tree({ rows, endpoints: { 'vendor__alpha.json': { data: { endpoints: eps } } }, pages: {} });
   const r = runToday(dir);
   assert.equal(r.status, 0, r.stderr);
   const a = rowsOf(dir)['openrouter/vendor/alpha'];
-  assert.deepEqual([a.in, a.out], [0.1, 0.7], 'input raised to the base host, output not lowered, the tier (0.5 / 2.5) not counted');
+  assert.deepEqual([a.in, a.out], [0.1, 0.5], 'input raised and output lowered to the base host; the tier (0.5 / 2.5) is in the row\'s tiers');
   assert.equal(a.hosts.tier_driven, true);
-  assert.match(a._source, /counted price set to the dearest eligible host at base price 0\.1\/0\.7 per Mtok \(1 hosts; its price tier is not counted yet\), was 0\.05\/0\.7/);
-  assert.match(r.stdout, /vendor\/alpha: file 0\.05\/0\.7 -> 0\.1\/0\.7 \(the dearest eligible host at base price; tier part held: .*RAISED {2}evidence vendor__alpha\.json/);
+  assert.match(a._source, /counted price set to the dearest eligible host at base price 0\.1\/0\.5 per Mtok \(1 hosts; its price tier is in the row's tiers, counted at each call's prompt size\), was 0\.05\/0\.7/);
+  assert.match(r.stdout, /vendor\/alpha: file 0\.05\/0\.7 -> 0\.1\/0\.5 \(the dearest eligible host at base price; the dearest tier is .*CHANGED \(one side up, one down\) {2}evidence vendor__alpha\.json/);
 });
 
 test('RFU-8: a row WRITES its tiers (0.8.4 unit 2b): at each prompt-size threshold the dearest rate any eligible host can charge there, ascending, written before the host picture; a time-of-day override FOLDS INTO THE BASE (the cap has no clock) and never into the tiers; a second run replaces the line', () => {
@@ -541,4 +544,36 @@ test('RFH-9: a host that EVERY shipped seat of a model bans in extra.provider.ig
   assert.deepEqual([g.in, g.out, g.hosts.count], [1.5, 3, 2]);
   assert.equal(g.hosts.filters.length, 5);
   for (const row of [a, b, g]) assert.match(row.hosts.filters[row.hosts.filters.length - 1], /Open Inference included, except any other host that every shipped seat of the model bans in its own extra\.provider\.ignore/);
+});
+
+test('RFH-10 a promotional row reports a changed listing without updating the protected price', () => {
+  const dir = tree();
+  const file = join(dir, 'models.json');
+  const list = JSON.parse(readFileSync(file, 'utf8'));
+  const promo = list.data.find(m => m.id === 'vendor/promo');
+  for (const [input, output, status] of [[2, 4, 'matches'], [4, 4, 'differs'], [2, 1, 'differs'], [null, 4, 'unavailable']]) {
+    promo.pricing = { prompt: input === null ? null : String(input / 1e6), completion: String(output / 1e6) };
+    writeFileSync(file, JSON.stringify(list));
+    const r = run(dir, ['--hosts-only', '--write']);
+    assert.equal(r.status, 0, r.stderr);
+    const line = r.stdout.split('\n').find(l => l.startsWith('vendor/promo:'));
+    assert.ok(line?.includes('KEPT (expires 2027-01-01)'), r.stdout);
+    assert.ok(line.includes('list ' + status), line);
+    assert.doesNotMatch(line, /NaN/);
+    assert.deepEqual(rowsOf(dir)['openrouter/vendor/promo'], ROWS['openrouter/vendor/promo']);
+  }
+});
+
+test('RFH-11 banning an endpoint names that endpoint and counts its eligible sibling', () => {
+  const seat = { provider: 'openrouter', model: 'vendor/alpha', maxTokens: 8000, extra: { provider: { ignore: ['sample/us'] } } };
+  const endpoints = { 'vendor__alpha.json': { data: { endpoints: [
+    ep('Sample', 'sample/us', 9, 18, 360000), ep('Sample', 'sample/us/fp4', 15, 30, 360000),
+    ep('Sample', 'sample/eu', 3, 6, 360000), ep('Other', 'other', 2, 4, 360000),
+  ] } } };
+  const dir = tree({ endpoints, pages: {}, chains: { 'example.json': { seats: { critics: [seat] } } } });
+  const result = run(dir, ['--endpoints', 'ep', '--hosts-only', '--write']);
+  assert.equal(result.status, 0, result.stderr);
+  const { hosts } = rowsOf(dir)['openrouter/vendor/alpha'];
+  assert.deepEqual([hosts.count, hosts.in.high, hosts.out.high], [2, 3, 6]);
+  assert.match(hosts.filters[4], /2 host\(s\) left out .+\(sample\/us\)$/);
 });

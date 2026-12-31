@@ -106,7 +106,7 @@ export function withConcerns(handoff, rows, wrap = s => s, N) {
 export function withClosedBelowFour(handoff, rows, wrap = s => s, N) {   // N: the run's top layer; none = "the top layer"
   if (!Array.isArray(rows) || !rows.length) return handoff;
   const stop = t => { const x = one(t); return /[.!?]$/.test(x) ? x : `${x}.`; };
-  const lines = rows.map(r => `- ${r.id} (raised by ${shownKey(r.lab)}): ${wrap(stop(r.problem ?? r.criterion ?? ''))} ${layerWordCap(N)}'s reason: ${r.reasons.map(x => `${shownKey(x.seat)}: ${wrap(one(x.reason))}`).join(' / ')}`);
+  const lines = rows.map(r => `- ${r.id} (raised by ${shownKey(r.lab)}): ${wrap(stop(r.problem ?? r.criterion ?? ''))} ${layerWordCap(N)}'s reason: ${r.reasons.map(x => `${shownKey(x.seat)}: ${wrap(one(x.reason))}`).join(' / ')}${typeof r.effectiveRating === 'number' ? ` (rated ${r.effectiveRating.toFixed(1)})` : ''}`);
   return `${String(handoff).replace(/\s+$/, '')}\n\n## Closed below 4\n\n${layerWordCap(N)} read the final plan and sorted each of these may-leave. Each is rated below 4 and was never rated 7 or above, so each is closed: it is recorded here and is not required of the build.\n\n${lines.join('\n')}\n`;
 }
 

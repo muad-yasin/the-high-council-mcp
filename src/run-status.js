@@ -5,7 +5,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { finalReadBlocksAgreement } from './final-read.js';
 import { hostname } from 'node:os';
-import { join, basename } from 'node:path';
+import { join, basename, resolve } from 'node:path';
 import { stopShaOf } from './spend-finish.js';
 import { budgetFinishRecordFor, listGates, readGateAnswer, runCapAuthority, excerptApprovalStops, excerptApprovalWaiting, gatesOfKind, EXCERPT_APPROVAL_KIND, excerptSwitchOf, SHOWN_LINES_MAX, EXCERPT_LINE_NUMBER_MAX, RUN_CAP_KIND, GATE_ID } from './gate.js';
 import { EXIT_AWAITING_EXCERPT_APPROVAL } from './exit-codes.js';
@@ -15,6 +15,12 @@ import { readSecretStop, secretFinishState, secretPauseFiles } from './secret-pa
 import { deliveredDiffersClause } from './text-labels.js';
 import { lockHolder } from './run-lock.js';
 import { readRunJson } from './run-files.js';
+import { pendingLabels } from './stage-view.js';
+import { hasRoute, readRoute, digest } from './route-store.js';
+import { candidateEnabled } from './run-revision.js';
+import { grantStatus } from './route-budget.js';
+import { proposalProgress } from './run-state.js';
+import { routeMismatch } from './stale-guard.js';
 import { resumeCeilingUsd } from './resume-ceiling.js';
 import { verdictWords, adviceWords, gateWords, earlyFinishWords, secretFinishWords, budgetFinishWords, endingWords, agreedAfterEscalationWords, finishedAtStopWords, ownerPauseFinishWords, stagesNotRunWords } from './verdict-headline.js';
 import { nothingStandsAtEnd, finishedEarlyNothingOpen } from './ending-matrix.js';
@@ -29,12 +35,9 @@ import { topLayerOf, layerWord } from './top-layer.js';
 // name, still recognised as blocked for run folders written before it.
 export const ARTIFACTS_BLOCKED_FILE = 'BLOCKED-ARTIFACTS.md';
 
-// The exact shape of a run folder's name: a plain ISO timestamp, or a --rematch/--replay side run
-// of one. Anything that takes a run id from outside (the MCP tools, the run viewer) accepts this and
-// nothing else, so an id is never a path.
-// Bug audit 2026-09-28 (area 4 LOW-2): `council init` names its example run `<iso>-init`, which
-// list_runs showed but run_status and the viewer refused.
-export const RUN_FOLDER = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z(-init|\.(rematch-\d+|replay-\d{4}-\d{2}-\d{2}))?$/;
+// Shape validation must be usable without importing the authority readers.
+import { RUN_FOLDER } from './run-folder.js';
+export { RUN_FOLDER };
 const LEGACY_ARTIFACTS_BLOCKED_FILE = 'NEEDS-ARTIFACTS.md';
 export function artifactsBlocked(dir) {
   return existsSync(join(dir, ARTIFACTS_BLOCKED_FILE)) || existsSync(join(dir, LEGACY_ARTIFACTS_BLOCKED_FILE));
@@ -47,11 +50,14 @@ export const stoppedShortFile = dir => STOPPED_SHORT_FILES.find(f => existsSync(
 
 export function waitingStages(dir) {
   if (!existsSync(dir)) return [];
-  return readdirSync(dir)
-    .filter(f => f.startsWith('NEEDS-') && f !== LEGACY_ARTIFACTS_BLOCKED_FILE)
+  return pendingLabels(dir, readdirSync(dir)
+    .filter(f => f.startsWith('NEEDS-') && f.endsWith('.md') && f !== LEGACY_ARTIFACTS_BLOCKED_FILE)
     .map(f => f.slice(6, -3))
     .filter(l => !existsSync(join(dir, `${l}.md`)))
-    .sort();
+    // A seat change can leave an earlier invitation beside an orphan
+    // charge. Only a repair may take an answer against an existing bill.
+    .filter(l => !existsSync(join(dir, `${l}.usage.json`)) || existsSync(join(dir, `${l}.repair.json`)))
+  ).sort();
 }
 
 export function waitingStage(dir) {
@@ -69,9 +75,27 @@ export function isAlivePid(pid) {
   }
 }
 
-// The file the SERVER writes into a run folder at every spawn it makes (start_run, an advice start, resume_run): the child's pid, host and the time. It exists because
+// Until a resume validates the saved review, keep its pid only in the
+// spawning server. Other processes see the ordinary lock when acquired.
+// Multiple concurrent attempts must not erase one another's liveness.
+const starting = new Map();
+export function trackStartingResume(dir, child) {
+  if (!child.pid) return;
+  const key = resolve(dir);
+  const pending = starting.get(key) ?? new Set();
+  starting.set(key, pending);
+  pending.add(child);
+  const forget = () => {
+    pending.delete(child);
+    if (!pending.size && starting.get(key) === pending) starting.delete(key);
+  };
+  child.once('exit', forget);
+  child.once('error', forget);
+}
+
+// The file the SERVER writes into a run folder after an admitted spawn (start_run, an advice start, resume_run): the child's pid, host and the time. It exists because
 // "no live lock holder" must not read as "stopped" for a child that was just spawned and has not taken the lock yet (the advice path's folder already exists at the spawn; a
-// resume's old run.json pid is dead): `until: settled` settles on anything that is not `running`, so a starting run reading `stopped` would settle early. Written fresh on every spawn.
+// resume's old run.json pid is dead): `until: settled` settles on anything that is not `running`, so a starting run reading `stopped` would settle early. A rejected resume keeps its previous record.
 export const SPAWN_FILE = '.spawn.json';
 export function readSpawn(dir) {
   const r = readRunJson(dir, SPAWN_FILE);
@@ -86,6 +110,7 @@ export function readSpawn(dir) {
 export function isRunAlive(dir, runMeta) {
   const h = lockHolder(dir);
   if (h && h.host === hostname() && isAlivePid(h.pid)) return true;
+  for (const child of starting.get(resolve(dir)) ?? []) if (isAlivePid(child.pid)) return true;
   const sp = readSpawn(dir);
   if (sp && sp.host === hostname() && isAlivePid(sp.pid)) return true;
   return !!(runMeta && runMeta.pid && isAlivePid(runMeta.pid));
@@ -190,7 +215,23 @@ export function budgetFinishRecordedAt(dir) {
   const sha = stopShaOf(readJsonSafe(join(dir, 'STOPPED-budget.json')));
   return !!(sha && budgetFinishRecordFor(dir, sha));
 }
+export function proposalStatus(dir, current) {
+  if (!candidateEnabled()) return null;
+  const record = readRoute(dir);
+  if (!record?.route.creative) return null;
+  let mismatch = routeMismatch(record.route, current) ||
+    (current?.approved !== digest(record.route) ? 'authority_changed' : null);
+  if (!mismatch) {
+    if (typeof current.checkAccess !== 'function') mismatch = 'unchecked';
+    else {
+      try { current.checkAccess(record); } catch { mismatch = 'authority_changed'; }
+    }
+  }
+  return proposalProgress(record, grantStatus(dir), mismatch);
+}
+
 export function deriveRunStatus(dir, runMeta) {
+  if (hasRoute(dir)) return candidateEnabled() && readRoute(dir).cancelled ? 'stopped' : 'paused';
   if (existsSync(join(dir, 'report.json'))) return 'done';
   // 0.8.4 (C&C 09 Nov 2026, carried fix): an excerpt approval that stops a resume is the state, whatever marker the run also carries (an owner pause, a budget stop): a resume is refused with exit 26 first, so the state must not say
   // owner_paused while the refusal says 26.
@@ -276,6 +317,7 @@ export function runResumability(dir, runMeta) {
   const status = deriveRunStatus(dir, runMeta);
   const out = (resumable, reason, needs, extra = {}) => ({ status, resumable, reason, needs, ...extra });
   if (status === 'done') return out(false, 'finished', null);
+  if (hasRoute(dir)) return out(false, 'pinned_route', null);
   if (status === 'running') return out(false, 'running', null);
   // 0.8.3 M6 typed cap T4a: a paid run that exited 21 waits for a limit a person types; `council gate answer`, then --resume, is the way on (never a plain resume: it would ask again).
   // T5a: a --rematch / --replay folder waits for its limit too, but --resume refuses those folders (cli.js, src/mcp/server.js): the way on is to answer the gate and run the SAME rematch / replay command again, so it is not 'resumable'.

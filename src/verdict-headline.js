@@ -36,7 +36,10 @@ export function endingWords(report) {
   const lw = layerWord(topLayerOf({ layers: report.layers, finalRead: report.final_read }));   // S8: the run's top layer from its own record; none = "the top layer" (src/top-layer.js)
   if (basis.includes('handler_not_yet')) return `${lw} signed off, but the handler said not yet, so the run does NOT end agreed`;
   if (basis.includes('text_changed_after_sign_off')) return `${lw} signed off, but the plan that is delivered is not the plan it signed, so the run does NOT end agreed`;
-  if (basis.includes('final_read_objection')) return `${lw} signed off, but an objection to the final plan holds, so the run does NOT end agreed`;
+  // The legacy reason code also covers unread seats. Only attribute an
+  // objection when a current read actually contains one. Preserve older summaries.
+  const read = report.final_read ?? report.finalRead;
+  if (basis.includes('final_read_objection') && (!read || finalReadObjected(read))) return `${lw} signed off, but an objection to the final plan holds, so the run does NOT end agreed`;
   return `${lw} signed off, but the run does NOT end agreed`;
 }
 
@@ -153,8 +156,10 @@ export function budgetFinishWords(report) {
   if (s.finished_at_once === true && recSeats.length && usableSeats === 0) return `finished at the person's choice${relayedTail(s)} at the spending limit${capWords}, at once, NOT agreement: the final read on disk held no usable reply and was not asked again, and the run stopped at stage "${s.label}", before its next call was paid for`;   // A-DRAFT (WORDING LAD-R26)
   if (s.finished_at_once === true && recSeats.length && usableSeats < recSeats.length) return `finished at the person's choice${relayedTail(s)} at the spending limit${capWords}, at once, NOT agreement: only part of the final read was usable - the seats whose reads were on disk are on the record, the others were not asked, or gave no usable reply and were not asked again - and the run stopped at stage "${s.label}", before its next call was paid for`;   // A-DRAFT (WORDING LAD-R21, as amended by LAD-R26)
   if (s.finished_at_once === true && readRec?.ran !== true) return `finished at the person's choice${relayedTail(s)} at the spending limit${s.cap_name ? `, the ${s.cap_name} cap` : ''}, at once, NOT agreement, and no judge read the plan again: the run stopped at stage "${s.label}", before its next call was paid for`;   // 0.8.4 (LAD-B3): --finish-now at the spending stop
-  // A-DRAFT (pr2 fix, item 7 and R1): "after the final read" is said when a final read is on the report (the report's or the result's spelling); the clause after a finish at once at the final-read stop comes from layerThreeAfterFinalReadFinish.
-  return `finished at the person's choice${relayedTail(s)} at the spending limit${s.cap_name ? `, the ${s.cap_name} cap` : ''}, after the final read, NOT agreement: the run stopped at stage "${s.label}", before its next call was paid for${layerThreeAfterFinalReadFinish(report)}`;
+  // A flat review has no closing read. A layered run can record that it needed none.
+  // Retain the old layered presentation when an older report supplies no read detail.
+  const afterRead = (readRec ? readRec.ran === true : Array.isArray(report.layers) || s.overseer_round > 0) ? ', after the final read' : '';
+  return `finished at the person's choice${relayedTail(s)} at the spending limit${s.cap_name ? `, the ${s.cap_name} cap` : ''}${afterRead}, NOT agreement: the run stopped at stage "${s.label}", before its next call was paid for${layerThreeAfterFinalReadFinish(report)}`;
 }
 
 export function earlyFinishWords(report) {

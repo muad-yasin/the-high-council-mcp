@@ -132,13 +132,33 @@ export function urlHostsAreAllReserved(text, at) {
   return true;
 }
 
+import { IGNORABLE_CLASS_SOURCE } from './hidden-chars.js';
+const ignorable = new RegExp(IGNORABLE_CLASS_SOURCE, 'u');
+const ignorableRun = new RegExp(IGNORABLE_CLASS_SOURCE + '+', 'gu');
+
+// Scan the original spelling too. Formatting marks can occur in an actual
+// value, next to a word boundary or between two parts of the same match.
+// Map any additional spans back to the UTF-16 indices used by String.slice.
+function visibleMatches(text, scan) {
+  if (!ignorable.test(text)) return [];
+  const locations = new Uint32Array(text.length);
+  let start = 0, to = 0;
+  const visible = text.replace(ignorableRun, (chars, index) => {
+    while (start < index) locations[to++] = start++;
+    start += chars.length;
+    return '';
+  });
+  while (start < text.length) locations[to++] = start++;
+  return scan(visible).map(s => ({ ...s, start: locations[s.start], end: locations[s.end - 1] + 1 }));
+}
+
 // Where each credential is: [{ start, end, name }] over the whole text, overlapping hits merged
 // (the widest wins, so a Bearer + generic-assignment double hit counts once). `filename` feeds the
 // context rules. Values are never returned.
 // `exemptReservedHosts`: skip a URL-credentials hit whose host is a reserved placeholder host (above). A refusal scan asks for it; the default (redaction, masking, every other caller) does not.
 // `everyContext`: apply the context-only shapes everywhere, without their context word (an advice brief: the whole text is
 // outgoing, so a bare 32-character Mistral or 64-hex Together key is refused even with no provider named; 0.8.1, audit A5).
-export function findSecrets(text, { filename = '', redactable = false, distinctiveOnly = false, everyContext = false, exemptReservedHosts = false } = {}) {
+function matchesIn(text, { filename = '', redactable = false, distinctiveOnly = false, everyContext = false, exemptReservedHosts = false } = {}) {
   const spans = [];
   for (const p of SECRET_PATTERNS) {
     if (redactable && p.scanOnly && !everyContext) continue;
@@ -153,6 +173,11 @@ export function findSecrets(text, { filename = '', redactable = false, distincti
       spans.push({ start, end, name: p.name });
     }
   }
+  return spans;
+}
+
+export function findSecrets(text, opts = {}) {
+  const spans = matchesIn(text, opts).concat(visibleMatches(text, t => matchesIn(t, opts)));
   spans.sort((a, b) => a.start - b.start || b.end - a.end);
   const merged = [];
   for (const s of spans) {
@@ -169,11 +194,16 @@ export function findSecrets(text, { filename = '', redactable = false, distincti
 // (`https://token@github.com`) is hidden too, up to the LAST "@" before the first "/".
 const URL_ENTRIES = SECRET_PATTERNS.filter(p => p.exemptHost);
 const USER_ONLY_URL = /\b[a-z][a-z0-9+.-]*:\/\/[^\s/]+@/dgi;
-function userinfoSpans(text) {
+function rawUserinfo(text) {
   const spans = [];
   for (const re of [...URL_ENTRIES.map(p => p.re), USER_ONLY_URL]) {
     for (const m of text.matchAll(re)) spans.push([m.index + m[0].indexOf('://') + 3, m.index + m[0].length - 1]);   // from after "://" up to the "@"
   }
+  return spans;
+}
+function userinfoSpans(text) {
+  const extra = visibleMatches(text, t => rawUserinfo(t).map(([start, end]) => ({ start, end })));
+  const spans = rawUserinfo(text).concat(extra.map(s => [s.start, s.end]));
   spans.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
   const merged = [];
   for (const sp of spans) {

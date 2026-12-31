@@ -15,32 +15,56 @@
 //   The repair is written atomically as `<stage>.md` (never through a link), then acceptRepair moves the marker (accepted) and NEEDS-<stage>.md into originals/ at once, so the top level is an ordinary stage and a second call
 //   is refused ("already repaired"). The paid usage record is never touched (it stays at its label, counted once). A refused repair writes nothing: the reason comes back to the caller, who has the text in hand.
 // The sentences are A-DRAFT (public MCP text; Review/WORDING_0.8.4.md, REPLY REPAIR).
+import { hasRoute, requireRoute } from './route-store.js';
+import { receiptRepair, receiveStage } from './stage-receipt.js';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { acceptanceFor, acceptRepair, acceptedRepairOf, objectOf, originalOf, repairMarkerOf, REPAIR_KINDS } from './near-json.js';
-import { writeRunFileAtomic } from './run-files.js';
+import { acceptanceFor, acceptRepair, acceptedRepairOf, objectOf, originalOf, repairMarkerOf, tableOptions, REPAIR_KINDS } from './near-json.js';
+import { readRunFile } from './run-files.js';
 import { secretShapesIn } from './outbound-scan.js';
-import { credentialSentence } from './stage-submission.js';
+import { credentialSentence, submissionLock } from './stage-submission.js';
+import { publishAnswer } from './submission-recovery.js';
 
 const refuse = (code, refusal) => ({ refusal, code });
 // What each kind takes, and the words its kind refusal uses (4 Nov 2026, unit 8: the third kind; the near_json and table_rows sentences are the unit-6 ones with the given input named).
 const KIND_INPUT = { near_json: ['text', 'a reply that is almost JSON'], table_rows: ['restore_rows', 'its sign-off table'], id_slip: ['ids', 'an objection id one character off'] };
+const declineOnly = stage => refuse('not_taken', `The repair of "${stage}" was not taken. Leave the judge's words unchanged. Give decline: true. Nothing was written`);
 const kindRefusal = (stage, kind, given) => refuse('kind', `"${stage}" waits for a repair of ${KIND_INPUT[kind][1]}: give ${KIND_INPUT[kind][0]} (or decline: true), not ${given}; nothing was written`);
 
-export function repairReply(dir, stage, { text, restoreRows, ids, decline } = {}) {
+export function repairReply(dir, stage, { text, restoreRows, ids, decline, stageContext, reviewProblem } = {}) {
+  const managed = hasRoute(dir);
+  if (managed || stageContext) requireRoute(managed && stageContext, 'Requires a pinned repair');
   const given = [typeof text === 'string', Array.isArray(restoreRows), Array.isArray(ids), decline === true].filter(Boolean).length;
-  if (given !== 1) return refuse('input', 'give exactly one of text, restore_rows, ids or decline: true; nothing was written');
-  const marker = repairMarkerOf(dir, stage);
+  if (given !== 1) {
+    const marker = !managed && repairMarkerOf(dir, stage);
+    if (marker?.kind === 'table_rows' && !tableOptions(originalOf(dir, marker), marker).expand.length) return declineOnly(stage);
+    return refuse('input', 'give exactly one of text, restore_rows, ids or decline: true; nothing was written');
+  }
+  if (managed) return repairWhileLocked(dir, stage, { text, restoreRows, ids, decline, stageContext, managed });
+  let unlock;
+  try { unlock = submissionLock(dir); } catch (e) { return refuse('busy', e.message); }
+  try {
+    const issue = reviewProblem?.(dir);
+    if (issue) return refuse('saved_review_incompatible', issue);
+    return repairWhileLocked(dir, stage, { text, restoreRows, ids, decline, managed, lease: unlock });
+  } finally { unlock(); }
+}
+
+function repairWhileLocked(dir, stage, { text, restoreRows, ids, decline, stageContext, managed, lease }) {
+  const pinned = managed && receiptRepair(dir, stageContext, stage);
+  const marker = managed ? pinned.marker : repairMarkerOf(dir, stage);
   if (!marker && existsSync(join(dir, `${stage}.repair.json`))) return refuse('marker', `${stage}.repair.json cannot be read, so there is nothing to hold a repair to and nothing was written; look at the run folder`);
   if (marker?.accepted || (!marker && acceptedRepairOf(dir, stage))) return refuse('repaired', `"${stage}" was already repaired (or its repair was declined); a stage is repaired once, so nothing was written`);
-  if (!marker || !existsSync(join(dir, `NEEDS-${stage}.md`))) return refuse('not_waiting', `run is not waiting for a repair of "${stage}"`);
+  if (!marker || !managed && !existsSync(join(dir, `NEEDS-${stage}.md`))) return refuse('not_waiting', `run is not waiting for a repair of "${stage}"`);
   // A reply file at the label while the pause is pending: one written by hand the CLI way, or a call of this tool cut short between its write and its acceptance. The resume's stage cache checks it (and accepts or keeps it); never overwritten here.
-  if (existsSync(join(dir, `${stage}.md`))) return refuse('reply_present', `"${stage}" already has a reply file (${stage}.md) that the run has not yet checked against the original, so nothing was written; resume the run (resume_run) to have it checked`);
+  if (!managed && existsSync(join(dir, `${stage}.md`))) return refuse('reply_present', `"${stage}" already has a reply file (${stage}.md) that the run has not yet checked against the original, so nothing was written; resume the run (resume_run) to have it checked`);
   // 4 Nov 2026 (unit 8, under C&C's fail-closed ruling): a kind THC does not know is refused before any input is judged (the check refuses it too).
   if (!REPAIR_KINDS.includes(marker.kind)) return refuse('kind', `the pause record of "${stage}" names a kind of repair the harness does not know, so nothing was written; look at the run folder`);
-  const original = originalOf(dir, marker);
+  const original = managed ? pinned.original : originalOf(dir, marker);
   if (original === null) return refuse('original', `the original reply of "${stage}" cannot be read from originals/, so no repair can be checked against it and nothing was written`);
   const input = typeof text === 'string' ? 'text' : Array.isArray(restoreRows) ? 'restore_rows' : Array.isArray(ids) ? 'ids' : null;
+  const expand = marker.kind === 'table_rows' && input ? tableOptions(original, marker).expand : null;
+  if (expand && !expand.length) return declineOnly(stage);
   if (input && KIND_INPUT[marker.kind][0] !== input) return kindRefusal(stage, marker.kind, input);
 
   let repaired;
@@ -56,8 +80,8 @@ export function repairReply(dir, stage, { text, restoreRows, ids, decline } = {}
     const max = Math.min(rows.length, criteria.length);
     const flagged = (Array.isArray(marker.rows) ? marker.rows : []).filter(n => Number.isInteger(n) && n >= 1 && n <= max);
     if (!flagged.length) return refuse('original', `the pause record of "${stage}" names no row to restore, so nothing was written`);
-    const fits = restoreRows.length > 0 && restoreRows.every(n => flagged.includes(n)) && new Set(restoreRows).size === restoreRows.length;
-    if (!fits) return refuse('rows', `restore_rows may name only ${flagged.length === 1 ? `row ${flagged[0]}, once` : `rows ${flagged.join(', ')}, each once`}: a row may be restored only where its words did not fit the criterion at its position (a row the seat did not write is never added, and no criterion gets two rows); nothing was written`);
+    const fits = restoreRows.length > 0 && restoreRows.every(n => expand.includes(n)) && new Set(restoreRows).size === restoreRows.length;
+    if (!fits) return refuse('rows', `restore_rows may name only ${expand.length === 1 ? `row ${expand[0]}, once` : `rows ${expand.join(', ')}, each once`}. Only a row that already identifies its criterion may be expanded. Nothing was written`);
     for (const n of restoreRows) {
       if (!rows[n - 1] || typeof rows[n - 1] !== 'object' || Array.isArray(rows[n - 1]) || typeof criteria[n - 1] !== 'string') return refuse('rows', `row ${n} of the seat's table is not a row THC can set a criterion text in, so nothing was written`);
       rows[n - 1].criterion = criteria[n - 1];
@@ -82,10 +106,24 @@ export function repairReply(dir, stage, { text, restoreRows, ids, decline } = {}
 
   const verdict = acceptanceFor(marker, original, repaired);
   if (!verdict.ok) return refuse('not_taken', `the repair of "${stage}" was not taken, and nothing was written: ${verdict.why}`);
-  const w = writeRunFileAtomic(dir, `${stage}.md`, repaired);
-  if (w.refusal) return refuse('write', w.refusal);
+  if (managed) {
+    const outcome = receiveStage(dir, stageContext, stage, { submission: { text: repaired, repair: true, declined: decline === true } });
+    return { kind: marker.kind, declined: decline === true, outcome };
+  }
+  const saved = readRunFile(dir, stage + '.usage.json');
+  let payment = null;
+  if (!saved.missing) {
+    try { payment = JSON.parse(saved.text); } catch { /* unreadable */ }
+    if (!payment || typeof payment !== 'object' || Array.isArray(payment)) {
+      // A-DRAFT
+      return refuse('usage', `Cannot read ${stage}.usage.json. Nothing was written.`);
+    }
+  }
   const declined = decline === true;
-  try { acceptRepair(dir, stage, marker, { declined }); } catch (e) {
+  let closed;
+  try { closed = publishAnswer(dir, lease, stage, repaired, payment, { repair: true, declined }); }
+  catch (e) { return refuse('write', e.message); }
+  try { if (!closed) acceptRepair(dir, stage, marker, { declined }); } catch (e) {
     // A run that read the stage between the write and this line has accepted the repair itself (the stage cache): the pause is closed either way.
     if (!acceptedRepairOf(dir, stage)) return refuse('close', `the repaired reply of "${stage}" was written, but its pause could not be closed (${e?.code || e?.message}); resume the run (resume_run) to have it checked`);
   }

@@ -15,26 +15,46 @@
 //
 // The counted amount of every record is THC's OWN figure (`usd`). OpenRouter's reported figure is recorded beside it and counted nowhere (his 03 and 04 Nov 2026 pick; plan A F3 (c) is superseded): `countedAmountOf` is the one place
 // that rule lives.
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { stageUsageFiles } from './stage-view.js';
+import { movingUsage } from './stage-archive.js';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { usdFigure } from './usd-figure.js';
-import { reservationLinesOf } from './spend-reservations.js';
+import { RESERVATIONS_FILE, reservationHistory, reservationLinesOf, unsettledFrom } from './spend-reservations.js';
 import { ESTIMATED_BASES, isBasis } from './counted-bases.js';
 
 const SUPERSEDED = 'superseded';
+const STANDALONE = new Set(['digest', 'handoff-from-run', 'contract-draft']);
 const isRecord = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const readRecord = path => { try { const o = JSON.parse(readFileSync(path, 'utf8')); return isRecord(o) ? o : null; } catch { return null; } };
 
 /** The amount a record counts for: THC's own `usd` (a figure that does not read is `null`, unknown). The provider-reported figure is never the counted amount (units 1-2). The ONE place this rule lives. */
 export function countedAmountOf(rec) {
-  return isRecord(rec) ? usdFigure(rec.usd) : null;
+  // Old unpriced files may omit the amount. A link to a reservation
+  // is different. Treat an absent figure as missing evidence.
+  if (!isRecord(rec) || (rec.usd === undefined && rec.reservationId)) return null;
+  return usdFigure(rec.usd);
 }
 
-function fileRecords(runDir) {
+function fileRecords(runDir, lines, seats, unknown) {
+  const managed = new Map();
+  for (const row of lines) if (row.candidate === true && /^a-[a-f0-9]{32}$/.test(row.id)) managed.set(row.id, row.usd);
   const out = [];
-  const add = (source, file, path) => {
-    const rec = readRecord(path);
+  const add = (source, file, path, rec = readRecord(path)) => {
     const usd = countedAmountOf(rec);
+    if (rec?.kind !== 'waste' && managed.has(rec?.reservationId)) {
+      // A stale mirror cannot replace a receipt or clear a reservation.
+      // Keep any excess as an unresolved figure until reconciled.
+      const amount = managed.get(rec.reservationId);
+      if (usd === null || usd > amount) out.push({ source, file, label: file,
+        usd: usd === null ? 0 : usd - amount, unknown: true, basis: null, capName: rec.capName });
+      return;
+    }
+    if (!rec?.reservationId && usd > 0 && typeof rec?.provider === 'string' && typeof rec?.model === 'string') {
+      // The writer limits the reserved seat to 200 characters. Keep this
+      // comparison local to the reader, outside the reported money rows.
+      seats.set(file, (rec.provider + '/' + rec.model).slice(0, 200));
+    }
     out.push({
       source, file, label: file.replace(/\.usage\.json$/, ''), usd: usd ?? 0, unknown: usd === null,
       basis: isBasis(rec?.basis) ? rec.basis : null,
@@ -43,28 +63,34 @@ function fileRecords(runDir) {
       ...(rec?.kind === 'waste' ? { kind: 'waste' } : {}),
     });
   };
-  try { for (const f of readdirSync(runDir)) if (f.endsWith('.usage.json')) add('stage', f, join(runDir, f)); } catch { /* an unreadable folder counts what was read */ }
+  for (const [file, rec] of stageUsageFiles(runDir, { optional: true, unknown })) add('stage', file, null, rec);
   const sup = join(runDir, SUPERSEDED);
   try {
-    if (existsSync(sup)) {
-      for (const f of readdirSync(sup)) {
-        if (!f.endsWith('.usage.json')) continue;
-        add(/\.charge-\d+\.usage\.json$/.test(f) ? 'charge' : /\.call-\d+\.usage\.json$/.test(f) ? 'call' : 'superseded', `${SUPERSEDED}/${f}`, join(sup, f));
-      }
+    for (const f of readdirSync(sup)) {
+      if (!f.endsWith('.usage.json') || movingUsage(runDir, f)) continue;
+      add(/\.charge-\d+\.usage\.json$/.test(f) ? 'charge' : /\.call-\d+\.usage\.json$/.test(f) ? 'call' : 'superseded', `${SUPERSEDED}/${f}`, join(sup, f));
     }
-  } catch { /* as above */ }
+  } catch (error) {
+    if (error.code !== 'ENOENT') unknown?.add(SUPERSEDED);
+  }
   return out;
 }
 
 /** The stage label a record file stands for: 'superseded/x.charge-2.usage.json' -> 'x', 'x.usage.json' -> 'x'. */
 export const baseLabelOf = file => file.replace(/^superseded\//, '').replace(/\.usage\.json$/, '').replace(/\.(charge|call)-\d+$/, '').replace(/\.\d+$/, '');
 
-/** Ids a file carries as a PAID call (a `waste` charge does not mark its call's id: it shares the id with the billed charge). */
-function carriedIds(files, lines) {
-  const ids = new Set();
-  for (const r of files) if (r.reservationId && r.kind !== 'waste') ids.add(r.reservationId);
-  for (const l of lines) if (l.event === 'reserved' && typeof l.standsFor === 'string' && l.standsFor) ids.add(l.standsFor);
-  return ids;
+// Waste and a billed retry can share an id. Only the billed receipt
+// contributes to the amount already carried for that settlement.
+function paidReceipts(files) {
+  const receipts = new Map();
+  for (const row of files) {
+    if (!row.reservationId || row.kind === 'waste') continue;
+    const entry = receipts.get(row.reservationId) ?? { usd: 0, files: [] };
+    entry.usd += row.usd;
+    entry.files.push(row);
+    receipts.set(row.reservationId, entry);
+  }
+  return receipts;
 }
 
 /**
@@ -74,58 +100,145 @@ function carriedIds(files, lines) {
  * An unsettled reservation is never reconciled (CLAUDE.md "The one recorded figure"; C&C's ruling, Mini-C&C R398): a call that has BOTH an unsettled reservation and a file carrying its id counts ONCE, at the WORST CASE (the larger of the
  * reservation and the file), in every reader, and the whole of it is an estimate (`reserved_unsettled`). The file's own amount is in the files' sum; the record here is the rest of the worst case, so the folder holds max(worst, file).
  */
-function analyse(runDir, files) {
-  const lines = reservationLinesOf(runDir);
+function analyse(runDir, files, lines = reservationLinesOf(runDir), seats = new Map()) {
   const unsettledCarried = new Set();
-  if (!lines.length) return { records: [], unsettledCarried };
-  files = files ?? fileRecords(runDir);
-  const carried = carriedIds(files, lines);
-  const fileUsdById = new Map();
-  for (const r of files) if (r.reservationId && r.kind !== 'waste') fileUsdById.set(r.reservationId, (fileUsdById.get(r.reservationId) ?? 0) + r.usd);
-  const reserved = new Map(lines.filter(l => l.event === 'reserved').map(l => [l.id, l]));
-  const settled = new Map(lines.filter(l => l.event === 'settled').map(l => [l.id, l]));
-  // A record written before reservation ids were kept (or by hand) carries none: it stands for a settled line of its label, so that line is not counted as a call with no file.
-  const labelsWithoutId = new Set(files.filter(r => !r.reservationId).map(r => baseLabelOf(r.file)));
+  const uncertain = new Set();
+  const disputed = new Set();
+  files = files ?? fileRecords(runDir, lines, seats);
+  const history = reservationHistory(lines);
+  const receipts = paidReceipts(files);
+  const fallbackCredits = new Map();
+  let damaged = history.damaged;
+  // Before reservation ids, an unnumbered receipt could cover one
+  // settlement of that label. Never reuse it, or let a different amount,
+  // pricing basis, account or discarded attempt discount another call.
+  const legacyKey = (label, amount, basis, cap, seat) => JSON.stringify([label, amount, basis, cap, seat]);
+  const legacyReceipts = new Map();
+  for (const f of files) {
+    if (f.reservationId || f.kind === 'waste' || !(f.usd > 0)) continue;
+    const label = baseLabelOf(f.file);
+    const key = legacyKey(label, f.usd, f.basis, f.capName, STANDALONE.has(label) ? seats.get(f.file) : null);
+    if (!legacyReceipts.has(key)) legacyReceipts.set(key, []);
+    legacyReceipts.get(key).push(f.file);
+  }
   const records = [];
-  for (const [id, l] of reserved) {
-    if (settled.has(id) || !Number.isFinite(l.usd) || !(l.usd > 0)) continue;
-    const capName = typeof l.capName === 'string' && l.capName ? { capName: l.capName } : {};
-    if (fileUsdById.has(id)) {
-      unsettledCarried.add(id);
-      const rest = Math.max(0, l.usd - fileUsdById.get(id));
-      if (rest > 0) records.push({ source: 'unsettled', label: l.label ?? '', usd: rest, basis: 'reserved_unsettled', reservationId: id, ...capName });
-    } else records.push({ source: 'unsettled', label: l.label ?? '', usd: l.usd, basis: 'reserved_unsettled', reservationId: id, ...capName });
+  for (const { open: r, close: s, revised } of history.calls) {
+    const { id } = r;
+    const due = s ? s.usd : r.usd;
+    const account = typeof r.capName === 'string' && r.capName ? { capName: r.capName } : {};
+    const receipt = receipts.get(id);
+    let represented = receipt?.usd ?? 0;
+    if (history.repeated.has(id)) {
+      // A receipt can absorb at most its own amount across the entire
+      // group. Ambiguity is reported once, against the journal itself.
+      if (receipt) {
+        represented = Math.min(due, receipt.usd);
+        receipt.usd -= represented;
+      }
+    } else if (receipt) {
+      for (const file of receipt.files) {
+        if (account.capName && account.capName !== file.capName) {
+          if (file.capName) disputed.add(file.file);
+          // Count in the account recorded before dispatch. Preserve
+          // the on-disk account separately for an exact cache replay.
+          file.receiptCap = file.capName ?? null;
+          file.capName = account.capName;
+        }
+        if (!s) unsettledCarried.add(id);
+        if ((s && !revised && due !== represented) || receipt.files.length > 1) disputed.add(file.file);
+      }
+    }
+    if (!s) {
+      const rest = due - represented;
+      if (rest > 0) records.push({ source: 'unsettled', label: r.label ?? '', usd: rest, basis: 'reserved_unsettled', reservationId: id, ...account });
+      continue;
+    }
+    const substitute = history.substitutes.get(id);
+    if (substitute) {
+      // Only a missing receipt is covered by the fallback. A conflicting
+      // receipt leaves both amounts in the account until resolved.
+      if (receipt || receipts.has(substitute.id)) damaged = true;
+      else {
+        if (substitute.usd < due) damaged = true;
+        represented = substitute.usd;
+        fallbackCredits.set(id, substitute.usd);
+      }
+    }
+    const balance = due - represented;
+    if (!(balance > 0)) continue;
+    const legacy = !r.candidate && r.usageById !== true;
+    if (!receipt && legacy && legacyReceipts.size && typeof r.label === 'string' && (r.capName == null || typeof r.capName === 'string')) {
+      const standalone = STANDALONE.has(r.label);
+      const seat = standalone && typeof r.seat === 'string' ? r.seat : null;
+      const key = who => legacyKey(r.label, s.usd, isBasis(s.basis) ? s.basis : null, r.capName, who);
+      const file = legacyReceipts.get(key(seat))?.pop() ?? legacyReceipts.get(key(null))?.pop();
+      if (file) {
+        // With no id a receipt for a repeatable extra call may instead
+        // predate this payment. Keep the old minimum but never spend on it.
+        if (standalone) uncertain.add(file);
+        continue;
+      }
+    }
+    // Older reports could include a standalone call only via its file.
+    // These are the three runSingleStage labels, never in-chain stages.
+    const extra = legacy ? STANDALONE.has(r.label) : r.usageById === true && r.afterReport === true;
+    records.push({ source: 'settled', ...(extra && { afterReport: true }), label: r?.label ?? '', usd: balance, basis: isBasis(s.basis) ? s.basis : (s.outcome === 'recorded' ? 'token_priced' : 'worst_case'), reservationId: id, ...(typeof r?.capName === 'string' && r.capName ? { capName: r.capName } : {}) });
   }
-  for (const [id, s] of settled) {
-    if (carried.has(id) || !Number.isFinite(s.usd) || !(s.usd > 0)) continue;
-    const r = reserved.get(id);   // the settled line carries only the figure: the label and the cap name come from its reserved line
-    if (!r) continue;   // 0.8.4 unit 6 (D11, C&C): a settled line whose reserved line is not in the folder is damage (a call is reserved before it is sent), not a call to count; tree accounting blocks it (settled_without_reserved) and the tree's own mirror holds the reservation
-    if (labelsWithoutId.has(r.label)) continue;
-    if (s.outcome !== 'recorded' && s.outcome !== 'billed_unreadable') continue;
-    records.push({ source: 'settled', label: r?.label ?? '', usd: s.usd, basis: isBasis(s.basis) ? s.basis : (s.outcome === 'recorded' ? 'token_priced' : 'worst_case'), reservationId: id, ...(typeof r?.capName === 'string' && r.capName ? { capName: r.capName } : {}) });
-  }
-  return { records, unsettledCarried };
+  return { records, unsettledCarried, uncertain, disputed, history, damaged, fallbackCredits };
 }
 /** The reservation-file records (see analyse). */
 export const reservationRecordsOf = (runDir, files = null) => analyse(runDir, files).records;
 
-/** Every counted record of the folder: the files, then the reservation-file records. Never throws. */
+/** Id-less standalone receipts that could cover one payment or two. */
+export function uncertainReceiptsOf(runDir) {
+  const lines = reservationLinesOf(runDir);
+  if (!lines.some(r => r.event === 'reserved' && r.usageById !== true && STANDALONE.has(r.label))) return [];
+  return [...analyse(runDir, null, lines).uncertain];
+}
+
+// Count the files, holds, and matching receipts from a single set of
+// reads. A later successful read cannot fill a gap in an earlier sum.
+export function observePayments(runDir, journal) {
+  const unknown = new Set();
+  const lines = reservationLinesOf(runDir, unknown, journal);
+  const seats = new Map();
+  const files = fileRecords(runDir, lines, seats, unknown);
+  const { records, unsettledCarried, uncertain, disputed, history, damaged, fallbackCredits } = analyse(runDir, files, lines, seats);
+  if (damaged) unknown.add(RESERVATIONS_FILE);
+  for (const f of files) {
+    if (uncertain.has(f.file) || disputed.has(f.file)) f.unknown = true;
+    if (f.unknown) unknown.add(f.file);
+    if (f.reservationId && f.kind !== 'waste' && unsettledCarried.has(f.reservationId)) f.basis = 'reserved_unsettled';
+  }
+  // Match by the writer's id, including the part of an unsettled
+  // reservation not carried by a file. Count each payment once.
+  const later = new Set(lines.filter(r => r.event === 'reserved' && r.usageById === true && r.afterReport === true).map(r => r.id));
+  for (const r of lines) if (r.event === 'reserved' && later.has(r.standsFor)) later.add(r.id);
+  const all = [...files, ...records];
+  const afterReportUsd = all.reduce((n, r) => n + (later.has(r.reservationId) ? r.usd : 0), 0);
+  return { records: all, files, reservations: records, fallbackCredits, afterReportUsd, hasRecords: files.length > 0 || lines.length > 0,
+    pending: unsettledFrom(lines, history), uncertain: uncertain.size > 0, unknownFiles: [...unknown] };
+}
+
+/** Every counted record of the folder, files first. */
 export function countedRecordsOf(runDir) {
-  const files = fileRecords(runDir);
-  const { records, unsettledCarried } = analyse(runDir, files);
-  // a file whose reservation was never settled is part of an estimate, whatever it names (the call counts at the larger of the two)
-  const marked = files.map(r => (r.reservationId && r.kind !== 'waste' && unsettledCarried.has(r.reservationId) ? { ...r, basis: 'reserved_unsettled' } : r));
-  return [...marked, ...records];
+  return observePayments(runDir).records;
 }
 
 /**
- * What the folder holds that the files' own sum does NOT: { usd, unsettledUsd, settledOnlyUsd } (optionally for one cap). `settledOnly: false` leaves the settled-without-file records out: a folder whose report.json holds the total already counts every call of the run in it (the report is written after the stages, so a call that was settled and then lost its file is a run that never got a report). `costOfRun` adds it to its figure, the floor and `run_status` read the result through it.
+ * What the files alone do not count. A completed report without a counted
+ * total already includes its own stages. Include the separate payments
+ * that never reached a receipt when the caller requests later charges.
  */
-export function countedExtrasOf(runDir, { capName, settledOnly = true } = {}) {
+export function countedExtrasOf(runDir, options) {
+  return extrasFrom(reservationRecordsOf(runDir), options);
+}
+
+export function extrasFrom(records, { capName, settledOnly = true, includeLater = false } = {}) {
   let unsettledUsd = 0, settledOnlyUsd = 0;
-  for (const r of reservationRecordsOf(runDir)) {
+  for (const r of records) {
     if (capName !== undefined && r.capName !== capName) continue;
-    if (r.source === 'settled' && !settledOnly) continue;
+    if (r.source === 'settled' && !settledOnly && !(includeLater && r.afterReport)) continue;
     if (r.source === 'unsettled') unsettledUsd += r.usd; else settledOnlyUsd += r.usd;
   }
   return { usd: unsettledUsd + settledOnlyUsd, unsettledUsd, settledOnlyUsd };
@@ -150,7 +263,12 @@ export function settledWithoutFileOf(runDir) {
  * The count-once summary of one run folder: { usd, estimatedUsd, bases?, unlabelledUsd?, unknownFigures? } - `usd` is every record counted once, `estimatedUsd` the part whose basis is an estimate (typical_error, expected_retry,
  * reserved_unsettled, worst_case), `bases` the non-zero amount per basis, `unlabelledUsd` what records from before 0.8.4 (no basis) hold. null when the folder holds no paid record.
  */
-export function countedSummaryOf(runDir) { return summariseCounted(countedRecordsOf(runDir)); }
+export function countedSummaryOf(runDir) {
+  const { records, unknownFiles } = observePayments(runDir);
+  const summary = summariseCounted(records);
+  if (summary && unknownFiles.length) summary.unknownFigures = unknownFiles.length;
+  return summary;
+}
 
 /** The summary of records already read (countedRecordsOf): the one fold, so a caller that also lists the records (the board's money section, src/board-money.js) gets a total that is the sum of its own lines. */
 export function summariseCounted(records) {

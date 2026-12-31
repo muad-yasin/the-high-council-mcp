@@ -20,10 +20,14 @@
 // different shapes, but the same conventions: a run's true state always comes from its runs/<id>/
 // folder on disk, never from in-memory state that a restart would lose).
 import express from 'express';
+import { readRunFile, trustedRunDir, writeRunFileAtomic } from './run-files.js';
+import { unsupportedRun } from './unsupported-run.js';
+import { countedRecordsOf } from './counted-spend.js';
+import { hasRoute } from './route-store.js';
 import crypto from 'node:crypto';
 import { spawn as nodeSpawn } from 'node:child_process';
 import {
-  existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync, mkdtempSync, copyFileSync,
+  existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync, mkdtempSync,
 } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -66,7 +70,13 @@ export function requiredEnvForChain(chainName, chainsDir = null) {
 }
 
 const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
-const safeRunId = (id) => /^[0-9TZ-]+$/.test(id) && existsSync(join(root, 'runs', id));
+function ordinaryRun(runsDir, id) {
+  if (!RUN_ID_PATTERN.test(id)) return false;
+  try {
+    const checked = trustedRunDir(runsDir, id);
+    return !!checked.dir && !hasRoute(checked.dir);
+  } catch { return false; }
+}
 
 // Run ids are relay's own timestamp format (src/cli.js: `new Date().toISOString().replace(...)`),
 // e.g. `2026-09-08T10-44-43-969Z` - reversible back to a real Date without needing a second,
@@ -91,6 +101,7 @@ export function dailyUsage(runsDir, now = Date.now()) {
   let usd = 0;
   let count = 0;
   let symbolicLinksNotCounted = 0;
+  let unavailable = false;
   for (const id of existsSync(runsDir) ? readdirSync(runsDir) : []) {
     const d = runIdToDate(id);
     if (!d) continue;
@@ -98,9 +109,19 @@ export function dailyUsage(runsDir, now = Date.now()) {
     if (runFolderKind(join(runsDir, id)) === 'link') { symbolicLinksNotCounted += 1; continue; }
     if (d.getTime() < cutoff) continue;
     count += 1;
-    usd += readJson(join(runsDir, id, 'report.json'))?.totals?.usd ?? 0;
+    const dir = join(runsDir, id);
+    try {
+      if (hasRoute(dir)) {
+        // The private journal can have a durable reservation before it has
+        // a report. A loose or copied report can never settle that charge.
+        for (const row of countedRecordsOf(dir)) {
+          if (row.unknown || !Number.isFinite(row.usd) || row.usd < 0) unavailable = true;
+          else usd += row.usd;
+        }
+      } else usd += readJson(join(dir, 'report.json'))?.totals?.usd ?? 0;
+    } catch { unavailable = true; }
   }
-  return { usd, count, ...(symbolicLinksNotCounted ? { symbolicLinksNotCounted } : {}) };
+  return { usd, count, ...(unavailable && { unavailable }), ...(symbolicLinksNotCounted ? { symbolicLinksNotCounted } : {}) };
 }
 
 function runChildForeground({ spawnFn, args, cwd }) {
@@ -127,7 +148,7 @@ function runChildForeground({ spawnFn, args, cwd }) {
 const RUN_ID_PATTERN = /^[0-9TZ-]+$/;
 function findNewRunDir(runsDir, before) {
   if (!existsSync(runsDir)) return null;
-  return readdirSync(runsDir).find((d) => !before.has(d) && RUN_ID_PATTERN.test(d)) ?? null;
+  return readdirSync(runsDir).find((d) => !before.has(d) && ordinaryRun(runsDir, d)) ?? null;
 }
 
 // Idempotency store: one JSON file per idempotency key (trigger-service passes its own order id).
@@ -186,6 +207,7 @@ export function createRelayHttpServer({
   idemDir = process.env.RELAY_IDEMPOTENCY_DIR || join(relayRoot, '.idempotency'),
 } = {}) {
   const runsDir = join(relayRoot, 'runs');
+  const safeRunId = id => ordinaryRun(runsDir, id);
   const cliPath = join(relayRoot, 'src', 'cli.js');
   const resumingNow = new Set();
 
@@ -214,7 +236,7 @@ export function createRelayHttpServer({
 
   app.post('/runs', async (req, res) => {
     const { chain, taskContent, idempotencyKey } = req.body ?? {};
-    if (typeof chain !== 'string' || typeof taskContent !== 'string' || typeof idempotencyKey !== 'string' || !chain || !taskContent || !idempotencyKey) {
+    if (unsupportedRun(req.body) || typeof chain !== 'string' || typeof taskContent !== 'string' || typeof idempotencyKey !== 'string' || !chain || !taskContent || !idempotencyKey) {
       res.status(400).json({ error: 'malformed_request' });
       return;
     }
@@ -228,6 +250,10 @@ export function createRelayHttpServer({
     }
 
     const usage = dailyUsage(runsDir);
+    if (usage.unavailable) {
+      res.status(503).json({ error: 'budget_exceeded', reason: 'unverified', usage });
+      return;
+    }
     if (usage.usd >= maxUsdPerDay || usage.count >= maxRunsPerDay) {
       res.status(503).json({ error: 'budget_exceeded', reason: usage.usd >= maxUsdPerDay ? 'usd_cap' : 'run_cap', usage });
       return;
@@ -262,7 +288,7 @@ export function createRelayHttpServer({
         statusCode = 500;
         body = { outcome: 'error', reason: 'run_start_failed', runId };
       } else {
-        const questionsRaw = readFileSync(join(runsDir, runId, 'questions.md'), 'utf8');
+        const questionsRaw = readRunFile(join(runsDir, runId), 'questions.md').text;
         const parsed = JSON.parse(questionsRaw.slice(questionsRaw.indexOf('{'), questionsRaw.lastIndexOf('}') + 1));
         const questions = (Array.isArray(parsed?.questions) ? parsed.questions : []).map((q) => q.question).filter(Boolean);
         statusCode = 200;
@@ -288,7 +314,7 @@ export function createRelayHttpServer({
       res.status(404).json({ error: 'no_such_run' });
       return;
     }
-    if (typeof answersText !== 'string' || !answersText) {
+    if (unsupportedRun(req.body) || typeof answersText !== 'string' || !answersText) {
       res.status(400).json({ error: 'malformed_request' });
       return;
     }
@@ -300,7 +326,10 @@ export function createRelayHttpServer({
 
     try {
       const runDir = join(runsDir, id);
-      writeFileSync(join(runDir, 'answers.md'), answersText);
+      if (writeRunFileAtomic(runDir, 'answers.md', answersText).refusal) {
+        res.status(404).json({ error: 'no_such_run' });
+        return;
+      }
 
       const { code, stderr } = await runChildForeground({
         spawnFn, args: [cliPath, '--resume', join('runs', id)], cwd: relayRoot,
@@ -314,13 +343,17 @@ export function createRelayHttpServer({
       // Relay never writes a file literally named PLAN.md - it writes deliverable.md. Same
       // copy-if-missing step trigger-service's own resume-harness.js already does today; moved
       // here since this is now where the run folder actually lives.
-      const deliverablePath = join(runDir, 'deliverable.md');
-      const planPath = join(runDir, 'PLAN.md');
-      if (existsSync(deliverablePath) && !existsSync(planPath)) {
-        copyFileSync(deliverablePath, planPath);
+      if (!safeRunId(id)) {
+        res.status(404).json({ error: 'no_such_run' });
+        return;
+      }
+      if (readRunFile(runDir, 'PLAN.md').missing) {
+        const { text } = readRunFile(runDir, 'deliverable.md');
+        if (text !== undefined) writeRunFileAtomic(runDir, 'PLAN.md', text);
       }
 
-      const missing = ['PLAN.md', 'BOARD.md', 'HANDOFF.md'].filter((f) => !existsSync(join(runDir, f)));
+      const missing = ['PLAN.md', 'BOARD.md', 'HANDOFF.md']
+        .filter(f => readRunFile(runDir, f).text === undefined);
       if (missing.length > 0) {
         res.status(500).json({ success: false, error: 'missing_output_files', missing });
         return;
@@ -339,8 +372,8 @@ export function createRelayHttpServer({
     }
     const runDir = join(runsDir, id);
     const files = ['PLAN.md', 'BOARD.md', 'HANDOFF.md']
-      .filter((f) => existsSync(join(runDir, f)))
-      .map((f) => ({ filename: f, content: readFileSync(join(runDir, f), 'utf8') }));
+      .map(filename => ({ filename, content: readRunFile(runDir, filename).text }))
+      .filter(f => f.content !== undefined);
     res.status(200).json({ files });
   });
 

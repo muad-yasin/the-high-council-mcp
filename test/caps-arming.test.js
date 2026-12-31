@@ -145,9 +145,9 @@ test('A8 a cap\'s own ceiling that cannot be read refuses the start WHATEVER COU
 // ---- The pending start (C&C, 1 Nov 2026: YES). The printed next step after exit 21 is a plain --resume (cli.js, the typed-limit wait), so a --resume under the switch
 // of a folder that holds ONLY what a start waiting at exit 21 writes (and what `council gate answer` adds: the ledger and gates/) continues the start: it asks
 // for every cap still open, and arms once each is typed. Anything else in the folder (a stage file, a usage file, a reservation, a stop file, `caps` in run.json)
-// is a run that started (since 4c1 classified by test/caps-resume.test.js's rules). The allowlist below is what the code writes before the wait (read from cli.js on 74d9710f);
-// A3's listing checks it against the real folder.
-const PENDING_FILES = new Set(['run.json', 'gate-ledger.jsonl', 'gates']);
+// is a run that started (since 4c1 classified by test/caps-resume.test.js's rules). The allowlist below is what the code writes before the wait including the marker that selects numbered reviews.
+// A3b checks its exact contents and the listing against the real folder.
+const PENDING_FILES = new Set(['run.json', 'gate-ledger.jsonl', 'gates', 'review-format.json']);
 const PENDING_OPTIONAL = /^(?:\.council\.lock|gate-ledger\.lock|cap-screen-\d+\.md|cap-scope-\d+\.json|gates[/\\]g\d+\.json)$/;
 const typeLimit = (d, id, total) => { const g = readGateAnswer(d, id).gate; const a = answerGate(d, id, { channel: 'cli', shownSha256: g.sha256, decision: 'approved', actor: 'tester', tty: true, typedCap: total }); assert.equal(a.ok, true, JSON.stringify(a)); };
 const capOfGate = (d, id) => readGateAnswer(d, id).gate.cap.cap_name;
@@ -161,9 +161,10 @@ function waiting(env = BOTH) {
 const resume = p => p.run(['--resume', p.runDir], BOTH);
 const consumed = d => ledger(d).filter(l => l.event === 'cap_consumed');
 
-test('A3b the folder a start leaves at exit 21 holds only the pending-start allowlist (what the class is keyed on): run.json, the gate ledger, gates/ with one file per gate, the screens, their scope files and the locks', () => {
+test('A3b the folder a start leaves at exit 21 holds only the pending-start allowlist (what the class is keyed on): run.json, the review format, the gate ledger, gates/ with one file per gate, the screens, their scope files and the locks', () => {
   const { runDir } = waiting();
   const entries = readdirSync(runDir, { recursive: true }).map(String).sort();
+  assert.equal(readFileSync(join(runDir, 'review-format.json'), 'utf8'), '{"criteria":"bare-id-v1"}\n');
   for (const f of PENDING_FILES) assert.ok(entries.includes(f), `${f} is there: ${entries}`);
   for (const f of entries) assert.ok(PENDING_FILES.has(f) || PENDING_OPTIONAL.test(f), `${f} is not in the allowlist: ${entries}`);
 });

@@ -50,8 +50,8 @@
     "node": ">=24"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.30.0",
-    "zod": "^4.6.4"
+    "@modelcontextprotocol/sdk": "^1.32.0",
+    "zod": "^4.6.6"
   },
   "files": [
     "src/",
@@ -87,8 +87,8 @@
     "cli"
   ],
   "devDependencies": {
-    "@yao-pkg/pkg": "6.22.0",
+    "@yao-pkg/pkg": "6.27.0",
     "ajv": "^8.20.0",
-    "express": "^4.22.2"
+    "express": "^4.22.3"
   }
 }

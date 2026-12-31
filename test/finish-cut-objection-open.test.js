@@ -46,8 +46,18 @@ for (const kind of ['spend', 'secret']) {
   test(`${kind} finish, an unlayered panel: the count carries the cut judge's objection`, async () => {
     arm(kind);
     const { result: r } = await scenario(FLAT);
-    assert.equal(reportOf(r).signed_text.open_objections, 1);
-    assert.equal(nothingStandsAtEnd(reportOf(r)), false);
+    const report = reportOf(r);
+    assert.equal(report.signed_text.open_objections, 1);
+    assert.equal(nothingStandsAtEnd(report), false);
+    assert.equal(report.stop?.kind, kind === 'spend' ? 'budget_stop' : 'secret_pause');
+    assert.equal(report.stop_kind, report.stop.kind);
+    assert.equal(report.stop.chosen, 'finish');
+    assert.equal(report.stop.label, 'panel-1-lb');
+    assert.equal(report.dispute, undefined);
+    assert.equal(report.lastCritique, null, 'the vote never completed');
+    assert.equal(report.signed_text.review, undefined);
+    assert.deepEqual(openObjectionsOf(report).map(o => [o.id, o.lab, o.problem]), [[idOf(5), 'la', PROBLEM]]);
+    assert.ok(validate(report), JSON.stringify(validate.errors?.slice(0, 3)));
   });
 
   test(`${kind} finish: counting it as open moves no route: passed, the outcome, the ending word and the exit are what a finish gave before, a cut row counts for no sign-off, and no judge or writer call after the finish carries the objection (a handoff stage, where the chain has one, reads the dissent block of the deliverable as at every not-agreed ending)`, async () => {
@@ -64,6 +74,18 @@ for (const kind of ['spend', 'secret']) {
     for (const [label, p] of prompts) assert.ok(!`${p.system}\n${p.user}`.includes(PROBLEM), `the prompt of ${label} does not carry the cut judge's objection`);
   });
 }
+
+test('an immediate spending finish on a flat panel preserves the reason and the exact outstanding objection', async () => {
+  arm('spend-at-once');
+  const { result } = await scenario(FLAT);
+  const report = reportOf(result);
+  assert.equal(report.stop_kind, 'budget_stop');
+  assert.equal(report.stop?.kind, report.stop_kind);
+  assert.equal(report.stop.finished_at_once, true);
+  assert.equal(report.stop.chosen, 'finish');
+  assert.deepEqual(openObjectionsOf(report).map(o => o.id), [idOf(5)]);
+  assert.ok(validate(report), JSON.stringify(validate.errors?.slice(0, 3)));
+});
 
 test('the finish at once (--finish-now at a spending stop): the cut judge\'s objection is open as well, and still no model is asked about it', async () => {
   arm('spend-at-once');

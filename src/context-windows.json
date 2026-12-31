@@ -32,7 +32,7 @@
     "qwen/qwen3.8-27b": 262144,
     "qwen/qwen3.8-flash": 1000000,
     "qwen/qwen3.8-max-0902": 1000000,
-    "stepfun/step-5-preview": 1000000,
+    "stepfun/step-5": 1000000,
     "tencent/hy4-preview": 262144,
     "xiaomi/mimo-v2.6-flash": 1000000,
     "xiaomi/mimo-v2.6-pro": 1048576,

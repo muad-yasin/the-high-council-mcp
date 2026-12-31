@@ -156,9 +156,18 @@ test('the dry run prices the persona text: panel- and critique- rows, and the ld
   const SEV = { severity: true };
   const debate = Math.max(R.layerDebateSystem(false, SEV).length + 2 + R.layerDebateOwnQuoteSentence().length, R.layerDebateSystem(true, SEV).length);   // the longer of the round-1 text (with its recorded quote tail) and the later-round text
   const reply = R.layerReplySystem(true, SEV).length + 2 + R.layerReplyAnchorRule().length + 2 + R.layerReplyQuoteSentence().length;
-  assert.equal(longest('ldebate-L1-a', on), debate + block.length + 2, 'the longest ldebate text, with the block');
-  assert.equal(longest('lreply-L1-a', on), reply + block.length + 2);
-  assert.equal(longest('ldebate-L1-a', off), debate, 'off: the longer of the two rounds');
+  // The estimate considers both stored and numbered instructions. Only
+  // the discussion post grows by 44 characters. The voice is unchanged.
+  for (const [cfg, voice] of [[on, block.length + 2], [off, 0]]) {
+    const versions = S.systemTextsFor('ldebate-L1-a', cfg, critic);
+    const middle = versions.length / 2;
+    assert.ok(Number.isInteger(middle) && middle > 0);
+    const earlier = versions.slice(middle);
+    assert.equal(Math.max(...earlier.map(t => t.length)), debate + voice);
+    assert.deepEqual(versions.slice(0, middle).map(t => t.length), earlier.map(t => t.length + 44));
+    assert.equal(longest('ldebate-L1-a', cfg), debate + 44 + voice);
+    assert.equal(longest('lreply-L1-a', cfg), reply + voice);
+  }
 });
 
 test('the detector: any persona name in a text, whole word, any case, own or another seat\'s (counted, never redacted)', () => {

@@ -15,9 +15,10 @@
 import { unreplayedOf } from './unreplayed.js';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { runSpentUsd, settledNoFileCountedBy } from './spend.js';
-import { RESERVATIONS_FILE, RESERVATIONS_SCHEMA } from './spend-reservations.js';
+import { costOfRun, settlementCredits } from './spend.js';
+import { RESERVATIONS_FILE, RESERVATIONS_SCHEMA, readReservationJournal } from './spend-reservations.js';
 import { SUPERSEDED_DIR } from './superseded.js';
+import { movingUsage } from './stage-archive.js';
 import { canonicalJson, sha256Of } from './thin-contract.js';
 import { dryRunReport } from './dry-run.js';
 import { TreeRefusal, appendTreeEvent, appendTreeEventLocked, readTreeRecord, stateOf, withTreeLock } from './tree-record.js';
@@ -66,10 +67,10 @@ function reservationLineProblem(o) {
 }
 
 /** A member's reservations file, strictly (unlike src/spend-reservations.js, which skips what it cannot read): every complete line must parse and be well formed. A last line with no newline is a cut-short write and is ignored. */
-export function readReservationFile(runDir) {
+export function readReservationFile(runDir, journal = readReservationJournal(runDir)) {
   const out = { exists: false, lines: [], loose: [], problems: [] };
-  let raw;
-  try { raw = readFileSync(join(runDir, RESERVATIONS_FILE), 'utf8'); } catch (e) {
+  const { raw, error: e } = journal;
+  if (e) {
     if (e.code !== 'ENOENT') out.problems.push(`${RESERVATIONS_FILE} cannot be read (${e.code || e.message})`);
     return out;
   }
@@ -106,7 +107,7 @@ function evidenceOf(runDir, problems) {
     evidence.push({ source, usd: o.usd, reservationId: typeof o.reservationId === 'string' ? o.reservationId : null, provider: o.provider ?? null, kind: typeof o.kind === 'string' ? o.kind : null, ...extra });
   };
   const supDir = join(runDir, SUPERSEDED_DIR);
-  const supFiles = (() => { try { return readdirSync(supDir).filter(f => f.endsWith('.usage.json')).sort(); } catch { return []; } })();
+  const supFiles = (() => { try { return readdirSync(supDir).filter(f => f.endsWith('.usage.json') && !movingUsage(runDir, f)).sort(); } catch { return []; } })();
   const readSup = file => { const r = readJsonFile(join(supDir, file)); if (r.state !== 'ok') { bad('usage_unreadable', `${SUPERSEDED_DIR}/${file} ${r.error || 'is missing'}`); return null; } return r.value; };
   if (finished) {
     if (!isMoney(totals.usd)) bad('report_totals', 'report.json totals.usd is not a finite number of zero or more');
@@ -155,7 +156,7 @@ function evidenceOf(runDir, problems) {
 export function filesReadForFigure(runDir) {
   const names = [];
   try { for (const f of readdirSync(runDir)) if (f.endsWith('.usage.json')) names.push(f); } catch { /* no folder: nothing was read */ }
-  try { for (const f of readdirSync(join(runDir, SUPERSEDED_DIR))) if (f.endsWith('.usage.json')) names.push(`${SUPERSEDED_DIR}/${f}`); } catch { /* none */ }
+  try { for (const f of readdirSync(join(runDir, SUPERSEDED_DIR))) if (f.endsWith('.usage.json') && !movingUsage(runDir, f)) names.push(`${SUPERSEDED_DIR}/${f}`); } catch { /* none */ }
   // evidence, not mere presence ($0 can mean no evidence): a reservations file counts only with at least one line, STOPPED-budget.json only with a finite spentUsd
   try { if (readFileSync(join(runDir, RESERVATIONS_FILE), 'utf8').trim()) names.push(RESERVATIONS_FILE); } catch { /* absent or unreadable: not read */ }
   try { if (Number.isFinite(JSON.parse(readFileSync(join(runDir, 'STOPPED-budget.json'), 'utf8'))?.spentUsd)) names.push('STOPPED-budget.json'); } catch { /* absent, unreadable or not a figure: not read */ }
@@ -188,14 +189,21 @@ function mustHaveFloor(who, floorUsd) {
   if (!Number.isFinite(floorUsd) || floorUsd < 0) throw new TypeError(`${who}: the accepted floor is required (unreadableFloorOf(record, runId), 0 when none): a close never gives back money below it`);
 }
 
-/**
- * What one member has spent, as the tree counts it: the run folder's own figure (spend.js), never below the floor a person accepted for its unreadable report. THE one reader of this rule: the gate's members,
- * returnedUsdOf (so a close) and the stop screen all call it, and a scan pins that nothing else under src/tree-*.js calls runSpentUsd except the figure builder in gateTree (which wants the folder's own figure).
- * `floors` = a map already read from the record (gateTree reads it once), `floorUsd` = a number already known (a caller with no record, returnedUsdOf); else the record is read.
- */
-export function memberSpentUsd(record, n, runDir, { floors = null, floorUsd = null } = {}) {
+// One observation per inspection. Credit a settlement only against
+// the sum that included it, and keep the accepted floor on every read.
+function memberReading(record, n, runDir, { floors = null, floorUsd = null, journal } = {}) {
   const floor = floorUsd ?? (floors ?? unreadableFloorsOf(record)).get(n.runId) ?? 0;
-  return Math.max(runDir && existsSync(runDir) ? runSpentUsd(runDir) : 0, floor);
+  const cost = runDir ? costOfRun(runDir, { journal }) : null;
+  // A malformed report with fully readable supporting files has its
+  // own recovery and acceptance rules. A failed I/O operation cannot
+  // establish that those files are all present.
+  const supported = cost?.brokenReport && cost.supported && cost.unknownFigures === 1;
+  const unknown = !!cost && (!cost.records || (cost.unknownFigures > 0 && !supported));
+  return { cost, unknown, spentUsd: Math.max(cost?.usd ?? 0, floor) };
+}
+
+export function memberSpentUsd(record, n, runDir, options) {
+  return memberReading(record, n, runDir, options).spentUsd;
 }
 
 /**
@@ -236,7 +244,8 @@ export function gateTree(rootDir, { record = readTreeRecord(rootDir) } = {}) {
     const inner = [];
     const { evidence } = dirExists ? evidenceOf(runDir, inner) : { evidence: [] };
     for (const p of inner) add(p.code, p.detail, p.keys);
-    const file = dirExists ? readReservationFile(runDir) : { exists: false, lines: [], loose: [], problems: [] };
+    const journal = dirExists ? readReservationJournal(runDir) : null;
+    const file = dirExists ? readReservationFile(runDir, journal) : { exists: false, lines: [], loose: [], problems: [] };
     for (const pr of file.problems) add('reservations_unreadable', pr);
     const inFile = groupById(file.lines);
     const looseFile = groupById(file.loose);
@@ -245,7 +254,25 @@ export function gateTree(rootDir, { record = readTreeRecord(rootDir) } = {}) {
     const ids = new Set([...inFile.keys(), ...looseFile.keys(), ...inMirror.keys()]);
     const evidenceFor = id => evidence.filter(e => e.reservationId === id);
     // 0.8.4 unit 6 (D11, Mini-C&C R421): a settled call with no usage file is counted by the run's own figure at its settled amount (src/counted-spend.js), so rows 4 and 5 must take that amount off what they add: the call counts ONCE, at its worst case.
-    const settledNoFileUsd = dirExists ? settledNoFileCountedBy(runDir) : new Map();
+    // A strict read error remains a stop even if the member reader can
+    // recover a higher figure. Reuse every successful read as-is.
+    const snapshot = journal?.error && journal.error.code !== 'ENOENT' ? undefined : journal;
+    const { cost, unknown, spentUsd } = memberReading(record, n, dirExists ? runDir : null, { floors, journal: snapshot });
+    const settledNoFileUsd = settlementCredits(cost?.reservations ?? [], cost?.onlyLater);
+    // A malformed close is rejected here. The run can already carry
+    // the rest of that same reservation as an open hold, after paying
+    // credit for any receipt. It is not a second unpaid call.
+    // A validated fallback is a different reservation for this same
+    // payment. Credit it only where this member reading counted it.
+    // It supplies no usage evidence and cannot clear the gate.
+    const outstanding = new Map(cost?.fallbackCredits);
+    for (const r of cost?.reservations ?? []) if (r.source === 'unsettled') {
+      outstanding.set(r.reservationId, (outstanding.get(r.reservationId) ?? 0) + r.usd);
+    }
+    if (unknown && !mine.some(p => ['usage_unreadable', 'money_not_a_number', 'reservations_unreadable', 'report_totals'].includes(p.code))) {
+      // A-DRAFT
+      add('usage_unreadable', 'The member cost could not be verified. Preserve its records and check the folder before continuing.');
+    }
     // PLAN 7.2 items 3, 4, 6, per reservation
     for (const id of ids) {
       const key = keyOf(n.runId, id);
@@ -279,8 +306,8 @@ export function gateTree(rootDir, { record = readTreeRecord(rootDir) } = {}) {
       const settledOnlyUsd = settledNoFileUsd.get(id) ?? 0;   // the settled amount of a call with no usage file, which the run's own figure counts: the tree takes it off what it adds too
       let row; let added = 0;
       if (lf.reserved.length && !lf.settled.length) { if (ev.length) { row = 3; added = 0; } else row = 2; }       // 2: runSpentUsd counts the worst case; 3: runSpentUsd counts the call ONCE, at the larger of the worst case and the evidence (0.8.4 unit 6, C&C via Mini-C&C R398; it used to count worst case + evidence and the tree removed the evidence), so the tree adds nothing
-      else if (!lf.reserved.length && m.reserved.length) { row = 4; added = Math.max(0, worst - evUsd - settledOnlyUsd); }
-      else if (lf.reserved.length && lf.settled.length) { if (acceptedByGate) row = 1; else { row = 5; added = Math.max(0, worst - evUsd - settledOnlyUsd); } }
+      else if (!lf.reserved.length && m.reserved.length) { row = 4; added = Math.max(0, worst - evUsd - settledOnlyUsd - (outstanding.get(id) ?? 0)); }
+      else if (lf.reserved.length && lf.settled.length) { if (acceptedByGate) row = 1; else { row = 5; added = Math.max(0, worst - evUsd - settledOnlyUsd - (outstanding.get(id) ?? 0)); } }
       else row = 0;
       addedUsd += added;
       reservations.push({ key, runId: n.runId, id, node: nodeKey, worstCaseUsd: worst, row, addedUsd: added, evidenceUsd: evUsd, evidenceCount: ev.length, settledOnlyUsd, settledAccepted: acceptedByGate });
@@ -295,9 +322,8 @@ export function gateTree(rootDir, { record = readTreeRecord(rootDir) } = {}) {
     const unread = mine.find(p => p.code === 'report_unreadable');
     if (unread && dirExists && n.phase !== 'running' && !mine.some(p => ['usage_unreadable', 'money_not_a_number', 'reservations_unreadable'].includes(p.code))) {
       const files = filesReadForFigure(runDir);
-      if (files.length) { unread.keys = [reportKeyOf(n.runId)]; unread.figure = { runId: n.runId, figureUsd: runSpentUsd(runDir), files }; }
+      if (files.length) { unread.keys = [reportKeyOf(n.runId)]; unread.figure = { runId: n.runId, figureUsd: cost.usd, files }; }
     }
-    const spentUsd = memberSpentUsd(record, n, dirExists ? runDir : null, { floors });
     treeSpentUsd += spentUsd;
     problems.push(...mine);
     return { runDir, spentUsd };
@@ -341,7 +367,7 @@ export function accountingAcceptLines(problems, rootId) {
  */
 export function returnedUsdOf(n, runDir, floorUsd) {
   mustHaveFloor('returnedUsdOf', floorUsd);
-  return Math.max(0, n.grant.amount + n.topUps.reduce((a, t) => a + t.amount, 0) - memberSpentUsd(null, n, runDir, { floorUsd }));
+  return closeReturnOf(n, runDir, floorUsd).returnedUsd;
 }
 
 /**
@@ -361,7 +387,10 @@ export function closeReturnOf(n, runDir, floorUsd) {
   mustHaveFloor('closeReturnOf', floorUsd);
   const folder = typeof runDir === 'string' && existsSync(runDir);
   if (!folder && n.phase !== 'registered') return { returnedUsd: 0, spendUnknown: true };
-  return { returnedUsd: returnedUsdOf(n, folder ? runDir : null, floorUsd), spendUnknown: false };
+  const { unknown, spentUsd } = memberReading(null, n, folder ? runDir : null, { floorUsd });
+  if (unknown) return { returnedUsd: 0, spendUnknown: true };
+  const given = n.grant.amount + n.topUps.reduce((a, t) => a + t.amount, 0);
+  return { returnedUsd: Math.max(0, given - spentUsd), spendUnknown: false };
 }
 
 /**

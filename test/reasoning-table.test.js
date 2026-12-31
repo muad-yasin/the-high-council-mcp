@@ -103,6 +103,21 @@ test('highExtraFor / extraWithHighDefault: fills only an unset seat, never overw
   }
 });
 
+test('an increase in published capacity keeps the prior automatic retry bounds', () => {
+  for (const [provider, model, prior] of [
+    ['openrouter', 'deepseek/deepseek-v4-pro', 384000],
+    ['openrouter', 'meta-llama/llama-3.3-70b-instruct', 16384],
+    ['openrouter', 'z-ai/glm-4.7-flash', 117964],
+    ['zai', 'glm-4.7-flash', 117964],
+  ]) {
+    const seat = { provider, model };
+    const row = rowOf(seat);
+    assert.equal(row.retryCeiling, prior);
+    assert(Number.isSafeInteger(row.maxOutput) && row.maxOutput > 0);
+    assert.equal(retryCeilingOf(seat), Math.min(prior, row.maxOutput));
+  }
+});
+
 test('retryCeilingOf: the model\'s own maximum, bounded by its transport; a seat with no row keeps the 0.8.0 ceiling', () => {
   assert.equal(retryCeilingOf({ provider: 'anthropic', model: 'claude-sonnet-5' }), 64000, 'a direct non-streaming call: transport ceiling, below the 128,000 the model allows');
   assert.equal(retryCeilingOf({ provider: 'openrouter', model: 'openai/gpt-6.1-sol' }), 128000);

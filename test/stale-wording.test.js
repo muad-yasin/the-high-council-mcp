@@ -50,7 +50,18 @@ function paused() {
   return { ...p, runDir };
 }
 // Make every record look like it was written by an older THC (and answered an older wording).
-function ageRecords(runDir, { version = '0.0.1', keepStamp = true, except = null } = {}) {   // `except`: records NOT aged (T14-f: the external critic's own, see there)
+function ageRecords(runDir, { version = '0.0.1', keepStamp = true, ageSitting = true, except = null } = {}) {   // `except`: records NOT aged (T14-f: the external critic's own, see there)
+  // CHANGED FIXTURE (0.8.5 submission recovery). The older writer must agree
+  // with the sitting that asked. Previously only the stage records were
+  // aged. Retain that inconsistent case below and require a refusal there.
+  if (keepStamp && !except && ageSitting) {
+    const file = join(runDir, 'run.json');
+    const run = readJson(file);
+    assert.equal(run.sittings.length, 1);
+    run.sittings[0].version = version;
+    delete run.sittings[0].code_sha256;
+    writeFileSync(file, JSON.stringify(run));
+  }
   for (const f of readdirSync(runDir).filter(x => /\.(usage|prompt)\.json$/.test(x) && !(except && except.test(x)))) {
     const j = readJson(join(runDir, f));
     if (j.promptHash) j.promptHash = 'f'.repeat(16);
@@ -60,6 +71,49 @@ function ageRecords(runDir, { version = '0.0.1', keepStamp = true, except = null
 }
 // The person answers through the real door (it writes the usage record with no prompt hash, as a session's answer does), with a sign-off copied from a sibling.
 const answerExternal = runDir => submitStageAnswer(runDir, 'panel-1-l2', readFileSync(join(runDir, 'panel-1-l1.md'), 'utf8'), {});
+
+test('an earlier writer without a matching asking sitting cannot publish or change the peer claim', () => {
+  const p = paused();
+  try {
+    ageRecords(p.runDir, { ageSitting: false });
+    const label = 'panel-1-l2';
+    const files = () => Object.fromEntries(readdirSync(p.runDir)
+      .filter(f => f.startsWith(label + '.') || f === 'run.json' || f === 'NEEDS-' + label + '.md')
+      .map(f => [f, readFileSync(join(p.runDir, f), 'utf8')]));
+    const before = files();
+    assert.throws(() => answerExternal(p.runDir), /does not match the pending request/);
+    assert.deepEqual(files(), before);
+    const answer = readFileSync(join(p.runDir, 'panel-1-l1.md'), 'utf8');
+    assert.throws(() => submitStageAnswer(p.runDir, label, answer, { claimedBy: 'second peer' }), /does not match the pending request/);
+    assert.deepEqual(files(), before);
+  } finally { p.done(); }
+});
+
+test('a different request before first use stops both resumes without an abstention or another review', t => {
+  const p = paused();
+  try {
+    const file = join(p.runDir, 'panel-1-l2.prompt.json');
+    const original = readJson(file);
+    const promptHash = 'f'.repeat(16);
+    assert.notEqual(original.promptHash, promptHash);
+    writeFileSync(file, JSON.stringify({ ...original, promptHash }));
+    answerExternal(p.runDir);
+    const files = () => Object.fromEntries(readdirSync(p.runDir)
+      .filter(f => /^(?:NEEDS-)?panel-|\.submission\.json$/.test(f))
+      .map(f => [f, readFileSync(join(p.runDir, f), 'utf8')]));
+    const before = files();
+    for (let i = 0; i < 2; i++) {
+      const r = p.run(['--resume', p.runDir]);
+      const out = r.stdout + r.stderr;
+      t.diagnostic('resume ' + (i + 1) + ' exit=' + r.status + ' abstention=' + /counted as an abstention/.test(out));
+      assert.equal(r.status, 16, out);
+      assert.match(out, /STOPPED:.*panel-1-l2/);
+      assert.doesNotMatch(out, /counted as an abstention/);
+      assert.deepEqual(files(), before);
+      assert.equal(existsSync(join(p.runDir, 'report.json')), false);
+    }
+  } finally { p.done(); }
+});
 
 test('T14-b an update between the pause and the resume: the siblings and the external answer are kept as saved, with no new call and no staleness warning, and the mark is recorded and shown', async t => {
   const p = paused();

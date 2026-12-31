@@ -4440,9 +4440,9 @@
    },
    "safety_retention": 0
   },
-  "stepfun/step-5-preview": {
+  "stepfun/step-5": {
    "hosts": {
-    "featherless/fp4": {
+    "together": {
      "in": 1,
      "out": 2.7
     }

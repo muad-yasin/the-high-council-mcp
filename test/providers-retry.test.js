@@ -93,3 +93,12 @@ test('usage: Google-style thinking (only in total_tokens) is counted as thinking
   assert.deepEqual(usageOfOpenAICompat({ prompt_tokens: 100, completion_tokens: 50 }), { input: 100, output: 50, thinking: 0 });
   assert.deepEqual(usageOfOpenAICompat(undefined), { input: 0, output: 0, thinking: 0 });
 });
+
+test('a refused socket code without evidence of the connection stage is still possibly billed', async () => {
+  const err = Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
+  await withStub(() => { throw err; }, async ({ calls, sleeps }) => {
+    await assert.rejects(ask, e => e.maybeBilled === true);
+    assert.equal(calls(), 1);
+    assert.deepEqual(sleeps, []);
+  });
+});

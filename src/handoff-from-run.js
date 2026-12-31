@@ -7,7 +7,9 @@
 // written by the harness at the top of the file, saying where the run stopped and that no panel signed
 // off on the draft below it.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { readRoute } from './route-store.js';
+import { projectedFile, projectedNames } from './stage-view.js';
 import { checksOf } from './criteria-lock.js';
 import { readStoppedMarker, waitsForPerson, ROUND_STOPPED_STATE } from './stop-files.js';
 import { DEGRADED_WORDS } from './verdict-headline.js';
@@ -18,6 +20,7 @@ import { stripDeclinedWithNotes, parseDisputes } from './draft-disputes.js';
 import { changedAfterReviewSentence } from './text-labels.js';
 import { BUILD_DRAFT_FILES } from './from-run-files.js';
 import { withoutSummaryBlock } from './summary-block.js';
+import { submissionProblem } from './run-files.js';
 import { claimText } from './roles.js';
 
 /**
@@ -31,7 +34,11 @@ export function openObjectionsOfReport(report) {
     .map(o => ({ id: o.id, layer: Number.isInteger(o.layer) ? o.layer : null, severity: Number.isFinite(o.severity) ? o.severity : null, problem: claimText(o.problem) }));
 }
 
-const read = p => { try { return readFileSync(p, 'utf8'); } catch { return null; } };
+const read = p => {
+  const view = projectedFile(readRoute(dirname(p)), basename(p));
+  if (view) return view.text ?? null;
+  try { return readFileSync(p, 'utf8'); } catch { return null; }
+};
 const readJson = p => { const t = read(p); if (t == null) return null; try { return JSON.parse(t); } catch { return null; } };
 
 // ------------------------------------------------------------------------------------------------------------------------------------ which draft (audit items 4, 5, 9 (-full), 15a; 13 Oct 2026)
@@ -80,10 +87,12 @@ const textOf = (name, raw, runDir = null) => {
 };
 
 function pickFrom(runDir, only) {
-  const names = existsSync(runDir) ? readdirSync(runDir) : [];
+  const names = existsSync(runDir) ? projectedNames(runDir, readdirSync(runDir)) : [];
   const skipped = []; let firstFailed = null;
   for (const c of candidatesOf(names, only)) {
     const raw = read(join(runDir, c.name));
+    const issue = submissionProblem(runDir, c.name.slice(0, -3), { text: raw });
+    if (issue) throw new Error(issue);
     // an unreadable file (a directory, mode 000, a dangling link) is not parsed: it is passed over and NAMED (the banner and the console say which newer file was dropped)
     if (raw == null) { skipped.push({ name: c.name, why: 'could not be read' }); continue; }
     const { text, noteLines } = textOf(c.name, raw, runDir);
@@ -129,7 +138,7 @@ export function pickNoteLines(pick) {
  * handoff.md (a stage's cache file) exists on a case-insensitive disk. A missing folder is false.
  */
 export function existsExactCase(dir, name) {
-  try { return readdirSync(dir).includes(name); } catch { return false; }
+  try { return projectedNames(dir, readdirSync(dir)).includes(name); } catch { return false; }
 }
 
 /** The criteria the run settled: report.json, else report-partial.json, else the criteria stage's reply. [] when none. */

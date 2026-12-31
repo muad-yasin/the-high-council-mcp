@@ -11,7 +11,8 @@
 //      from the recorded route the run STOPS before any paid call and names both ways out; a dry run stops the same way (`--claude-route <route>` with `--dry-run` prices the route the person asks for). A planted value can therefore cause a refusal and never a move; a run with no recorded route is a direct run. A route the person CHOSE is obeyed (a person-asked change).
 //   5. the seats are routed, then resolved.
 // PURE except for the two functions that read a .env text the caller points at; it reads no environment variable of its own (the caller passes `env`).
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { listRunFiles, readRunJson } from './run-files.js';
 import { applyEnvFile, envFilePathFor } from './env-file.js';
 import { resolveChainSeats, everySeatSlotsOf } from './chain.js';
 import { isPaidSeat } from './caps.js';
@@ -32,6 +33,84 @@ export function envTextOf(folder, pkg) {
 
 /** The route a run records: 'anthropic' | 'openrouter' | 'session'. A run whose record has none (every run written before the switch) is a direct run. */
 export const recordedRouteOf = meta => (meta?.claude_route === 'openrouter' || meta?.claude_route === 'session' ? meta.claude_route : 'anthropic');
+
+const routingMismatch = 'The saved Claude route or zero-retention setting is missing or inconsistent. Check run.json before continuing.';
+
+// An independent check of nondefaults written in the same update as the
+// settings. It cannot grant an override or act as a source of authority.
+// Keep the original format for runs that never choose either option.
+export function routeRecord(route, zero, previous = {}) {
+  if (route === 'anthropic' && !zero && !previous?.route_record) return {};
+  return { route_record: { version: 1, claude_route: route, zero_retention: zero } };
+}
+
+// The last ordinary retry in 0.8.3 was reask2. Replaying a silent
+// reviewer in 0.8.4+ can now add a paid -solo call, even on a bare
+// resume. Do this under the run lock, before stale entries move or a
+// new sitting obscures which program actually asked the question.
+// We cannot decide how the old verdict would parse in a new review.
+export function reviewReplayProblem(dir, criticKeys, version) {
+  // A-DRAFT
+  const stop = 'Cannot confirm the version of a saved review retry. Resuming could add a paid solo review. Keep the folder and check it against the original backup. Use the original release for that review or start a separate run with a new limit.';
+  let names;
+  try { names = readdirSync(dir); } catch { return stop; }
+  const stages = new Set();
+  for (const name of names) {
+    const m = /^(panel-[1-9]\d*-(.+)-reask2)\.(?:usage\.json|prompt\.json|md)$/.exec(name);
+    if (m && criticKeys.has(m[2])) stages.add(m[1]);
+  }
+  if (!stages.size) return null;
+  const sittings = readRunJson(dir, 'run.json')?.sittings;
+  if (!Array.isArray(sittings)) return stop;
+  const matches = w => {
+    if (!Number.isSafeInteger(w?.sitting) || w.sitting < 1) return false;
+    const entry = sittings[w.sitting - 1];
+    return typeof w.version === 'string' && ['0.8.4', version].includes(w.version)
+      && entry?.version === w.version && w.code_sha256 === entry.code_sha256
+      && (w.code_sha256 === undefined || /^[a-f0-9]{64}$/.test(w.code_sha256));
+  };
+  const files = new Set(names);
+  for (const stage of stages) {
+    const usage = files.has(stage + '.usage.json');
+    const prompt = files.has(stage + '.prompt.json');
+    const answer = usage && readRunJson(dir, stage + '.usage.json');
+    // An external reply acquires its own stamp only when first used.
+    // Until then it is the recorded request that dates the retry.
+    if (prompt && !matches(readRunJson(dir, stage + '.prompt.json')?.writtenBy)) return stop;
+    if (!usage && !prompt) return stop;
+    if (usage && !(prompt && answer?.provider === 'external' && !Object.hasOwn(answer, 'writtenBy'))
+        && !matches(answer?.writtenBy)) return stop;
+  }
+  return null;
+}
+
+export function savedRoutingProblem(meta, dir, config) {
+  const saved = meta ?? {};
+  const hasRoute = Object.hasOwn(saved, 'claude_route');
+  const hasZero = Object.hasOwn(saved, 'zero_retention');
+  if ((hasRoute && !['anthropic', 'openrouter', 'session'].includes(saved.claude_route))
+      || (hasZero && typeof saved.zero_retention !== 'boolean')) return routingMismatch;
+  if (Object.hasOwn(saved, 'route_record')) {
+    const check = saved.route_record;
+    return check?.version === 1 && check.claude_route === recordedRouteOf(saved)
+      && check.zero_retention === (saved.zero_retention === true) ? null : routingMismatch;
+  }
+  // Old runs have no second copy. A previous stage can contradict a
+  // *missing* setting, but cannot select one. An explicit switch back to
+  // direct or off writes the corresponding field, even on older runs.
+  if (!dir || !config || (hasRoute && hasZero)) return null;
+  const session = !hasRoute && applySessionRoute(config);
+  const checkRoute = session && (session.converted.length || session.unmapped.length);
+  const checkZero = !hasZero && everySeatSlotsOf(config).some(({ seat }) => isPaidSeat(seat));
+  if (!checkRoute && !checkZero) return null;
+  for (const name of listRunFiles(dir)) {
+    if (!/\.(?:usage|prompt)\.json$/.test(name)) continue;
+    const stamp = readRunJson(dir, name)?.writtenBy;
+    if (checkRoute && (stamp?.route === 'session' || stamp?.route === 'openrouter')) return routingMismatch;
+    if (checkZero && stamp?.zero_retention === true) return routingMismatch;
+  }
+  return null;
+}
 
 /** The seats of a resolved chain that still bill (a provider that is not mock, external or local): [{ role, provider }]. A session run names them where the money is approved. */
 export const stillBillingOf = config => everySeatSlotsOf(config).filter(x => isPaidSeat(x.seat)).map(x => ({ role: x.role, provider: x.seat.provider }));

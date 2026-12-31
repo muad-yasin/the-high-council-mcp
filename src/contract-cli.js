@@ -16,6 +16,7 @@
 // both, and for who may call it).
 import { readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
+import { hasRoute } from './route-store.js';
 import { answerAtTerminal } from './gate-cli.js';
 import { trustedRunDir, readRunJson } from './run-files.js';
 import { deriveRunStatus } from './run-status.js';
@@ -56,6 +57,7 @@ function runOf(work, arg, err) {
   const abs = resolve(work, arg);
   const trusted = trustedRunDir(dirname(abs), basename(abs));
   if (trusted.refusal) { err(`contract: ${trusted.refusal}`); return null; }
+  if (hasRoute(trusted.dir)) { err('Unsupported run revision'); return null; }
   return trusted.dir;
 }
 

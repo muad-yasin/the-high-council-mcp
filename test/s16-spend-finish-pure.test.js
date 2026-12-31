@@ -59,6 +59,12 @@ test('T21q: the words of a run that ended this way: budget_stop names the stage 
   const report = { passed: false, stop: { kind: 'budget_stop', pass: 2, overseer_round: 1, label: 'panel-2-lb', chosen: 'finish', cap_name: 'anthropic' }, layers: [{ layer: 1, round: 2, state: 'signed_off' }, { layer: 3, round: 2, state: 'not_asked' }] };
   assert.equal(budgetFinishWords(report), 'finished at the person\'s choice at the spending limit, the anthropic cap, after the final read, NOT agreement: the run stopped at stage "panel-2-lb", before its next call was paid for');
   assert.equal(budgetFinishWords({ ...report, stop: { ...report.stop, cap_name: undefined } }), 'finished at the person\'s choice at the spending limit, after the final read, NOT agreement: the run stopped at stage "panel-2-lb", before its next call was paid for');
+  const noRead = { ...report, final_read: { ran: false, reason: 'every_top_seat_read_this_plan' } };
+  const expected = budgetFinishWords(report).replace(', after the final read', '');
+  assert.equal(budgetFinishWords(noRead), expected);
+  assert.equal(budgetFinishWords({ ...report, finalRead: noRead.final_read }), expected);
+  assert.equal(budgetFinishWords({ ...report, layers: undefined, stop: { ...report.stop, overseer_round: 0 } }), expected);
+  assert.equal(budgetFinishWords({ ...report, final_read: { ran: true } }), budgetFinishWords(report));
   assert.equal(budgetFinishWords({ ...report, passed: true }), null);
   assert.equal(budgetFinishWords({ stop: { kind: 'overseer_cap', chosen: 'finish' } }), null);
   assert.equal(finishedAtStopWords(report), null, 'no top-layer clause for a cut pass');

@@ -176,7 +176,7 @@ export function routeRefusal(runDir, { ladder, config }) {
  * The PERSON asked (the flag at the terminal, channel cli; the MCP relay later, channel session with his words) for the next pass to start at layer 3: records ONE `route_requested` and decides nothing. It takes the run lock, re-runs the refusals UNDER it
  * (so the state it records against cannot change between the check and the write: a live run refuses with `run_locked`), appends, and releases. Nothing is run and nothing is spent. -> { ok: true, seq, pass } | { ok: false, code, message }.
  */
-export function requestRoute(runDir, { channel = 'cli', personWords = null, ladder, config } = {}, opts = {}) {
+export function requestRoute(runDir, { channel = 'cli', personWords = null, ladder, config, reviewProblem } = {}, opts = {}) {
   let release;
   try { release = acquireRunLock(runDir); } catch (err) {
     if (err instanceof RunLockedError) return refuse('run_locked', err.message);
@@ -185,6 +185,8 @@ export function requestRoute(runDir, { channel = 'cli', personWords = null, ladd
   try {
     const may = routeRefusal(runDir, { ladder, config });
     if (!may.ok) return may;
+    const issue = reviewProblem?.();
+    if (issue) return refuse('saved_review_incompatible', issue);
     const res = recordRouteRequest(runDir, { pass: may.pass, channel, personWords }, opts);
     return res.ok ? { ...res, pass: may.pass } : res;
   } finally { release(); }
@@ -195,12 +197,12 @@ export function requestRoute(runDir, { channel = 'cli', personWords = null, ladd
  * its own). Nothing given = the PERSON at the terminal, channel cli, and only when stdin and stdout are BOTH a terminal: read off the streams given, never off a setting or the environment (src/gate-cli.js answerAtTerminal; `council pause` does the same), so a handler session
  * cannot be recorded as the person. Without a terminal it refuses before the run lock is taken or anything is looked up, writing nothing. -> as requestRoute, plus code `route_request_needs_terminal`.
  */
-export function askRoute(runDir, { personWords = null, stdin = process.stdin, stdout = process.stdout, ladder, config } = {}, opts = {}) {
+export function askRoute(runDir, { personWords = null, stdin = process.stdin, stdout = process.stdout, ladder, config, reviewProblem } = {}, opts = {}) {
   const relayed = typeof personWords === 'string';
   if (relayed && personWords.trim() === '') return refuse('route_person_words_missing', '--person-words needs the person\'s words after it, as the person typed them.');   // A-DRAFT (a missing value reaches here as an empty one)
   if (!relayed && (!stdin?.isTTY || !stdout?.isTTY)) return refuse('route_request_needs_terminal', 'a request typed by the person needs a person at a terminal: stdin and stdout must both be a terminal. A handler session gives the person\'s answer with --person-words "<their answer>".');   // A-DRAFT
   const channel = relayed ? 'session' : 'cli';   // (shorthand on purpose: test/gate-answer.test.js scans every file that names answerGate for a key named channel followed by a colon)
-  return requestRoute(runDir, { channel, personWords: relayed ? personWords : null, ladder, config }, opts);
+  return requestRoute(runDir, { channel, personWords: relayed ? personWords : null, ladder, config, reviewProblem }, opts);
 }
 
 /**

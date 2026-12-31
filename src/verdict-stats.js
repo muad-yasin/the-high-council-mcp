@@ -8,7 +8,7 @@
 // content, proposal text or prompt bodies.
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { runFolderKind } from './run-files.js';
+import { ordinaryHistory, runFolderKind } from './run-files.js';
 import { join } from 'node:path';
 import { runIdToDate } from './spend.js';
 import { shapeRounds } from './shape-rounds.js';
@@ -16,6 +16,15 @@ import { isQuestionStage } from './stage-contract.js';
 import { realDebate } from './canary.js';
 
 const readJson = p => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
+
+// Wall time covers the whole run, including pauses. Summing call durations
+// counts concurrent work twice. Older runs without both stamps are unknown.
+function reportTime(stamp) {
+  if (typeof stamp !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(stamp)) return null;
+  const ms = Date.parse(stamp);
+  // Date.parse can roll an invalid day or hour into the following month or day.
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 19) === stamp.slice(0, 19) ? ms : null;
+}
 
 function emptyChainAgg() {
   return {
@@ -198,7 +207,7 @@ export function verdictStats(runsDir, { days = 30, now = Date.now(), novelObject
     const dir = join(runsDir, id);
     let files;
     if (kind === 'missing') { unreadable += 1; continue; }
-    if (kind !== 'folder') continue;
+    if (kind !== 'folder' || !ordinaryHistory(dir)) continue;
     try {
       files = readdirSync(dir);
     } catch { unreadable += 1; continue; }
@@ -251,8 +260,9 @@ export function verdictStats(runsDir, { days = 30, now = Date.now(), novelObject
     }
 
     if (report.totals?.usd !== undefined && report.totals.usd !== null) chain.costs.push(report.totals.usd);
-    const wallMs = (report.stages || []).reduce((s, st) => s + (st.ms || 0), 0);
-    if (wallMs) chain.wallMs.push(wallMs);
+    const start = reportTime(report.started_at);
+    const end = reportTime(report.finished_at);
+    if (start !== null && end !== null && end >= start) chain.wallMs.push(end - start);
 
     byChain.set(chainName, chain);
     accumulateIndependence(report, byLab);

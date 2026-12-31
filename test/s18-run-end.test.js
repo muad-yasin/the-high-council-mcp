@@ -7,8 +7,27 @@ import assert from 'node:assert/strict';
 import { runT15p } from './helpers/s8-handler-rows.js';
 import { finalReadRecord, finalReadLogLines, renderFinalReadBlock, renderFinalReadBoard, finalReadBlocksAgreement } from '../src/final-read.js';
 import { endingOf, isAgreed } from '../src/ending.js';
+import { endingWords } from '../src/verdict-headline.js';
 
 const SEAT_OBJECTS = { lab: 'top-gamma', layer: 3, label: 'final-read-top-gamma', last_read_sha: 'sha-old', reasked: false, read: true, meets: false, failures: [{ criterion: 'C', problem: 'A new problem.', severity: 5, not_debated: true }] };
+
+test('a missing final reply can block agreement without supplying an objection', () => {
+  const absent = { lab: 'other', layer: 3, read: false, reasked: true };
+  for (const objects of [true, false]) {
+    const heard = objects ? SEAT_OBJECTS : { ...SEAT_OBJECTS, meets: true, failures: [] };
+    const fr = finalReadRecord({ ran: true, finalSha: 'sha-new', runEnd: 'agreed', seats: [heard, absent] });
+    const ending = endingOf({ agreement: { kind: 'escalated', pass: 3, sha: 'sha-new' },
+      check: { answer: 'good_to_build', pass: 3 }, handling: true, finalSha: 'sha-new', finalRead: fr });
+    assert.equal(ending.kind, 'signed_off_at_top_not_agreed');
+    assert.ok(ending.basis.includes('final_read_objection'), 'the established reason code covers both causes');
+    for (const record of [{ passed: false, ending, finalRead: fr }, { passed: false, ending, final_read: fr }]) {
+      assert.equal(isAgreed(record), false);
+      const words = endingWords(record);
+      assert.match(words, /does NOT end agreed/);
+      assert.equal(words.includes('an objection'), objects);
+    }
+  }
+});
 
 test('F3 (whole run): an escalated sign-off that the handler agreed (good_to_build) has final_read.run_end "agreed", as the ending says', async () => {
   const d = await runT15p();

@@ -62,8 +62,12 @@ test('LP-6 (SOURCE PINS): the dry run prints the ladder sentences and carries th
   const cli = readFileSync(join(root, 'src', 'cli.js'), 'utf8'); const dry = readFileSync(join(root, 'src', 'dry-run.js'), 'utf8');
   // CHANGED ACCEPTED (0.8.4, the --rounds fix-up; C&C ruling 11 Nov 2026): OLD: ladderExpectedWords(roundLimitsOf(config)) and ladderUpperWords(roundLimitsOf(config)) with the chain's limits alone. NEW: both also take the number the run is bound by, ladderTypedReads(), a typed --rounds N (or a resumed run's saved one),
   // which the dry run's two sentences print; with none typed the two words are the same as before (LP-4). WHY: a typed N on a ladder run reached no figure (probe on the box, 11 Nov 2026: --rounds 4 and --rounds 9 printed the same dry run as no --rounds); the pin keeps that the two sentences are fed the number.
-  assert.match(cli, /roundLimitsOf\(config\)\.ladder \? ladderExpectedWords\(roundLimitsOf\(config\), ladderTypedReads\(\)\)/);
-  assert.match(cli, /ladderUpperWords\(roundLimitsOf\(config\), ladderTypedReads\(\)\)/);
+  // Bind the selector as well as both messages. The file may still carry
+  // plain overseer limits when the command line selects a ladder.
+  assert.match(cli, /const quoteConfig = ladderEstimateConfig\(config, ladderTyped \?\? resumeMeta\?\.ladder\)/);
+  assert.match(cli, /printChainRows\(quoteConfig, \{ fromRun, typedReads: ladderTypedReads\(\) \}\)/);
+  assert.match(cli, /roundLimitsOf\(quoteConfig\)\.ladder \? ladderExpectedWords\(roundLimitsOf\(quoteConfig\), ladderTypedReads\(\)\)/);
+  assert.match(cli, /ladderUpperWords\(roundLimitsOf\(quoteConfig\), ladderTypedReads\(\)\)/);
   assert.match(dry, /previewReads: \{ expected: previewOfLadder/);
   assert.match(cli, /seven overseer rounds each ending after ONE climb/);
 });

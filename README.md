@@ -195,15 +195,15 @@ What each shipped chain costs per run, in US dollars. `council doctor` prints th
 | Chain | Expected | Tested (real runs) |
 |---|---|---|
 | **Planning chains** | | |
-| `plan-mini-council` | $9.52 | – |
-| `plan-medium-council` | $14.64 | $3.6 |
-| `plan-high-council` | $29.76 | – |
-| `plan-the-high-council` | $29.90 | – |
+| `plan-mini-council` | $8.14 | – |
+| `plan-medium-council` | $13.46 | $3.6 |
+| `plan-high-council` | $31.60 | – |
+| `plan-the-high-council` | $31.74 | – |
 | **Variants** | | |
-| `plan-claude-council` | $37.11 | – |
+| `plan-claude-council` | $33.96 | – |
 | **Chinese-lab alternatives** | | |
-| `plan-china-medium-council` | $8.82 | – |
-| `plan-china-high-council` | $14.88 | – |
+| `plan-china-medium-council` | $9.25 | – |
+| `plan-china-high-council` | $19.48 | – |
 | **Other** | | |
 | `local-ollama` | $0.00 | – |
 

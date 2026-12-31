@@ -18,6 +18,11 @@ import { checkClaimStaleness } from './peer-claim.js';
 import { memberResumeCommand, memberWho } from './tree-redirect.js';
 import { outdatedChainHint } from './chain-name.js';
 import { awaitingExcerptApproval } from './run-status.js';
+import { pendingLabels, projectedNames } from './stage-view.js';
+import { renderPausedStage } from './stage-instructions.js';
+import { readRoute, requireRoute } from './route-store.js';
+import { usableAnswer } from './route-decision.js';
+import { grantStatus } from './route-budget.js';
 import { excerptWaitWords } from './excerpt-approval.js';
 
 // Mirrors src/mcp/server.js's waiting(dir), duplicated rather than imported: server.js is
@@ -26,7 +31,7 @@ import { excerptWaitWords } from './excerpt-approval.js';
 function pendingStage(dir) {
   if (!existsSync(dir)) return null;
   const w = readdirSync(dir).filter(f => f.startsWith('NEEDS-')).map(f => f.slice(6, -3)).filter(l => !existsSync(join(dir, `${l}.md`)));
-  return w[0] || null;
+  return pendingLabels(dir, w)[0] || null;
 }
 
 // `readTask` (0.8.2 item 2): the MCP server passes a reader that refuses a task path outside the working folder the run recorded (src/run-files.js readRecordedTask),
@@ -55,7 +60,7 @@ function summarizeTask(raw) {
  */
 function completedKinds(dir, chainConfig) {
   if (!existsSync(dir)) return [];
-  const files = readdirSync(dir).filter(f => f.endsWith('.md') && !f.startsWith('NEEDS-') && f !== 'RESUME.md' && f !== 'BOARD.md' && f !== 'HANDOFF.md' && f !== 'deliverable.md' && f !== 'WARNINGS.md' && f !== 'proposals.md' && f !== 'proposals-pool.md');
+  const files = projectedNames(dir, readdirSync(dir)).filter(f => f.endsWith('.md') && !f.startsWith('NEEDS-') && f !== 'RESUME.md' && f !== 'BOARD.md' && f !== 'HANDOFF.md' && f !== 'deliverable.md' && f !== 'WARNINGS.md' && f !== 'proposals.md' && f !== 'proposals-pool.md');
   const seen = new Set();
   for (const f of files) {
     const kind = answerShapeKindOf(f.replace(/\.md$/, ''));   // 0.8.4 q-warn: a `-question` answer is not a finished panel or critique stage
@@ -69,11 +74,22 @@ function completedKinds(dir, chainConfig) {
  * Build the resume brief for one run. Pure given its inputs: same run.json + same files on
  * disk always produce the same text (aside from being able to note new files appearing).
  */
-export function generateResumeBrief({ runId, dir, runMeta, chainConfig, readTask = null, member = null }) {
+export function generateResumeBrief({ runId, dir, runMeta, chainConfig, readTask = null, member = null, resume, directions }) {
   const kindsInOrder = chainConfig ? stageKindsFor(chainConfig) : [];
   const done = chainConfig ? completedKinds(dir, chainConfig) : [];
   const pending = pendingStage(dir);
-  const deliverableDone = existsSync(join(dir, 'deliverable.md'));
+  const managed = readRoute(dir);
+  const grant = managed?.route.funding ? grantStatus(dir) : null;
+  if (grant) {
+    requireRoute(!managed.route.creative, 'Use the pinned proposal session');
+    requireRoute(!grant.paused && !grant.cancelled && !grant.breach && managed.steps.every(({ execution: e }) =>
+      !e.conflict && (!e.answer || usableAnswer(managed, e))
+      && e.attempts.at(-1)?.settlement?.exposure !== 'unknown'), 'Reconcile prior work');
+  }
+  if (managed) requireRoute(!member && resume && directions, 'Requires compatible resume brief');
+  const routed = managed && pending
+    ? renderPausedStage(dir, resume(pending), pending, directions) : null;
+  const deliverableDone = !grant && existsSync(join(dir, 'deliverable.md'));
   // 0.8.4 D10 slice 2c: a run stopped at an excerpt approval says so first; the state is the record's (a gate with no excerpts_recorded line), the same basis as the resume refusal (exit 26).
   const excerptWait = deliverableDone ? null : awaitingExcerptApproval(dir);
 
@@ -106,7 +122,7 @@ export function generateResumeBrief({ runId, dir, runMeta, chainConfig, readTask
     lines.push(`Waiting on: the excerpt approval, gate ${excerptWait.gate}, which ${excerptWaitWords(excerptWait.status, `council gate answer ${dir} ${excerptWait.gate}`).phrase}`);
   } else if (pending) {
     lines.push(`Stage: ${pending}`);
-    lines.push('Waiting on: an external seat\'s reply (see NEEDS-<stage>.md, or dispatch it with prepare_stage_prompt)');
+    lines.push(routed ? routed.how : 'Waiting on: an external seat\'s reply (see NEEDS-<stage>.md, or dispatch it with prepare_stage_prompt)');
     // v3 plan §1: surfaced here too, not only from external_prompt, so a returning session
     // sees a stalled or contested claim without an extra tool call.
     const claim = checkClaimStaleness(dir, pending);
@@ -120,7 +136,7 @@ export function generateResumeBrief({ runId, dir, runMeta, chainConfig, readTask
   // by the time this runs (post-deliverable), the ledger is already settled
   // and recorded there; a resume brief has no reason to duplicate the walk.
   const reportPath = join(dir, 'report.json');
-  if (existsSync(reportPath)) {
+  if (!grant && existsSync(reportPath)) {
     try {
       const report = JSON.parse(readFileSync(reportPath, 'utf8'));
       if (report.orphanSections?.length) {
@@ -132,6 +148,9 @@ export function generateResumeBrief({ runId, dir, runMeta, chainConfig, readTask
   lines.push('## Next action for the driving session');
   if (deliverableDone) lines.push(`Run is complete. Deliverable at ${join(dir, 'deliverable.md')}.`);
   else if (excerptWait) lines.push(`${excerptWaitWords(excerptWait.status, `council gate answer ${dir} ${excerptWait.gate}`).tail} Every resume (resume_run, submit_stage, \`council --resume\`) is refused with exit 26 meanwhile. Call run_status(${JSON.stringify(runId)}) to see where it stands.`);
+  else if (managed) {
+    if (routed) lines.push(routed.how);
+  }
   else if (pending && member) lines.push(`Answer stage "${pending}" (prepare_stage_prompt(${JSON.stringify(runId)}, ${JSON.stringify(pending)}) bundles it; submit_stage writes the answer and does NOT resume a tree member), then run \`${memberResumeCommand(member)}\` in a terminal (${memberWho(member, pending)}).`);
   else if (pending) lines.push(`Call prepare_stage_prompt(${JSON.stringify(runId)}, ${JSON.stringify(pending)}), or answer it directly and call submit_stage.`);
   // an old advice call's folder is never resumed (the add-on was removed in 0.8.4)

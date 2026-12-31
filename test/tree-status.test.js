@@ -319,12 +319,18 @@ function kidTree({ run = {}, lines = [] } = {}) {
 test('M6 pin: the two money figures are shown apart and never added: a settlement the gate rejects (+0.30 on a run that counts 0.70) and a charge the run counts once at the worst case (no adjustment on a run that reads 1.00)', () => {
   const row5 = kidTree({ run: { usage: [{ file: 'build', usd: 0.7, reservationId: 'r1' }] }, lines: [[[reservedLine('r1', 1.0, 'build'), settledLine('r1', 'recorded', 0.6)]]] });
   const t5 = view(row5);
-  assert.match(t5, /Spent by the member runs: \$0\.70 \(2 runs started\)/); assert.match(t5, /adjustments: \$0\.30 \(1 reservation\)/); assert.match(t5, /accounting gate does not trust the record \(1 problem: settlement_without_evidence\)/);
+  assert.match(t5, /Spent by the member runs: \$0\.70 \(2 runs started\)/); assert.match(t5, /adjustments: \$0\.30 \(1 reservation\)/);
+  assert.match(t5, /accounting gate does not trust the record \(2 problems: usage_unreadable, settlement_without_evidence\): no paid start or resume is made until it does\./);
   assert.doesNotMatch(t5, /\$1\.00/, 'the 1.00 that the two add up to is not printed');
   const row3 = kidTree({ run: { superseded: [{ file: 'x.charge-1', usd: 0.3, reservationId: 'r1', kind: 'billed' }] }, lines: [[[reservedLine('r1', 1.0, 'x')]]] });
   const t3 = view(row3);
   assert.match(t3, /Spent by the member runs: \$1\.00/); assert.doesNotMatch(t3, /adjustments: -/); assert.doesNotMatch(t3, /accounting gate does not trust/);
   assert.match(t3, /Root cap \$100\.00\./);
+});
+
+test('a missing receipt alone leaves only the keyed settlement problem in status', () => {
+  const t = kidTree({ lines: [[[reservedLine('r1', 1.0, 'build'), settledLine('r1', 'recorded', 0.6)]]] });
+  assert.match(view(t), /accounting gate does not trust the record \(1 problem: settlement_without_evidence\): no paid start or resume is made until it does\./);
 });
 
 test('guards: `work` is required; a corrupt record is still shown and the handler exits 1 (a readable one exits 0, asserted in the ready/stop test); the module writes nothing and imports no writer, lock or clock', async () => {

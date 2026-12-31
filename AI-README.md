@@ -55,11 +55,11 @@ Three commands from nothing to a priced run of your own idea (no key needed unti
 
 | Chain | Who does what | Needs | Expected / upper estimate |
 |---|---|---|---|
-| `plan-mini-council` | The default chain, and the smallest of three planning chains: three proposers and a layered review panel of eight judges from six companies in three layers (at least two judges in every layer), no round limit, no alternatives stage and no deep dive. Compared with `plan-high-council` it asks fewer models. Claude Haiku 5.5 (layer 1) and Claude Sonnet 5.5 (layer 3) are called through Anthropic's API and the other seats run on OpenRouter. A Claude Code session writes the skeleton, the plan and the handoff. Its upper estimate ($530.17) is above the default cap of $12, which is also the Claude Desktop bundle's Spend ceiling; the expected figure ($9.52) fits under it. This roster has not run. | OpenRouter key + Anthropic key (without it the Claude seats go through OpenRouter) + a Claude Code session | $9.52 / $530.17 |
-| `plan-medium-council` | The middle of three planning chains: three proposers and a layered review panel of eight judges from six companies in three layers; no round limit, no alternatives stage and no deep dive. Claude Sonnet 5.5 (a proposer), Claude Haiku 5.5 (layer 1) and Claude Opus 5.5 (layer 3) are called through Anthropic's API and the other seats run on OpenRouter. A Claude Code session writes the skeleton, the plan and the handoff. This roster has not run. Its upper estimate ($628.41) and expected figure ($14.64) are above the default cap of $12; the cheapest end ($8.79) fits under it. | OpenRouter key + Anthropic key (without it the Claude seats go through OpenRouter) + a Claude Code session | $14.64 / $628.41 |
-| `plan-high-council` | The most thorough of three planning chains, with the strongest models and the same fifteen seats as `plan-the-high-council` (each seat carries a persona name in the title form): three proposers and a layered review panel of twelve named judges from eight companies in three layers, asked from layer 1 up; no round limit, no alternatives stage and no deep dive. Claude Opus 5.5 (a proposer), Claude Haiku 5.5 (layer 1), Claude Opus 5.5 (layer 2) and Claude Fable 5.2 (layer 3) are called through Anthropic's API and the other seats run on OpenRouter. A Claude Code session writes the skeleton, the plan and the handoff. This roster has not run. Its upper estimate ($1697.38) and cheapest end ($16.53) are above the default cap of $12. | OpenRouter key + Anthropic key (without it the Claude seats go through OpenRouter) + a Claude Code session | $29.76 / $1697.38 |
-| `plan-china-medium-council` | An alternative to `plan-medium-council`, not a replacement: three proposers and a layered review panel of eight judges in three layers, all models from Chinese companies, no alternatives stage and no deep dive. It needs the zero-data-retention setting of your OpenRouter account switched off (Qwen 3.8 Flash and Qwen 3.8 Max have no zero-data-retention host). The criteria stage is answered through your Claude subscription and the skeleton, build, revise, handoff and decider stages by your Claude Code session. No round limit. This roster has not run. | OpenRouter key (zero data retention off) + a Claude subscription + a Claude Code session | $8.82 / $315.80 |
-| `plan-china-high-council` | An alternative to `plan-high-council`, not a replacement: three proposers and a layered review panel of eight judge seats in three layers, eight models from Chinese companies, no alternatives stage and no deep dive. It needs the zero-data-retention setting of your OpenRouter account switched off (Qwen 3.8 Flash and Qwen 3.8 Max have no zero-data-retention host). The criteria stage is answered through your Claude subscription and the skeleton, build, revise, handoff and decider stages by your Claude Code session. No round limit. The upper estimate is not a spending ceiling. This roster has not run. | OpenRouter key (zero data retention off) + a Claude subscription + a Claude Code session | $14.88 / $464.22 |
+| `plan-mini-council` | The default chain, and the smallest of three planning chains: three proposers and a layered review panel of eight judges from six companies in three layers (at least two judges in every layer), no round limit, no alternatives stage and no deep dive. Compared with `plan-high-council` it asks fewer models. Claude Haiku 5.5 (layer 1) and Claude Sonnet 5.5 (layer 3) are called through Anthropic's API and the other seats run on OpenRouter. A Claude Code session writes the skeleton, the plan and the handoff. Its upper estimate ($364.90) is above the default cap of $12, which is also the Claude Desktop bundle's Spend ceiling; the expected figure ($8.14) fits under it. This roster has not run. | OpenRouter key + Anthropic key (without it the Claude seats go through OpenRouter) + a Claude Code session | $8.14 / $364.90 |
+| `plan-medium-council` | The middle of three planning chains: three proposers and a layered review panel of eight judges from six companies in three layers; no round limit, no alternatives stage and no deep dive. Claude Sonnet 5.5 (a proposer), Claude Haiku 5.5 (layer 1) and Claude Opus 5.5 (layer 3) are called through Anthropic's API and the other seats run on OpenRouter. A Claude Code session writes the skeleton, the plan and the handoff. This roster has not run. Its upper estimate ($466.10) and expected figure ($13.46) are above the default cap of $12; the cheapest end ($8.45) fits under it. | OpenRouter key + Anthropic key (without it the Claude seats go through OpenRouter) + a Claude Code session | $13.46 / $466.10 |
+| `plan-high-council` | The most thorough of three planning chains, with the strongest models and the same fifteen seats as `plan-the-high-council` (each seat carries a persona name in the title form): three proposers and a layered review panel of twelve named judges from eight companies in three layers, asked from layer 1 up; no round limit, no alternatives stage and no deep dive. Claude Opus 5.5 (a proposer), Claude Haiku 5.5 (layer 1), Claude Opus 5.5 (layer 2) and Claude Fable 5.2 (layer 3) are called through Anthropic's API and the other seats run on OpenRouter. A Claude Code session writes the skeleton, the plan and the handoff. This roster has not run. Its upper estimate ($1640.21) and cheapest end ($18.28) are above the default cap of $12. | OpenRouter key + Anthropic key (without it the Claude seats go through OpenRouter) + a Claude Code session | $31.60 / $1640.21 |
+| `plan-china-medium-council` | An alternative to `plan-medium-council`, not a replacement: three proposers and a layered review panel of eight judges in three layers, all models from Chinese companies, no alternatives stage and no deep dive. It needs the zero-data-retention setting of your OpenRouter account switched off (Qwen 3.8 Flash and Qwen 3.8 Max have no zero-data-retention host). The criteria stage is answered through your Claude subscription and the skeleton, build, revise, handoff and decider stages by your Claude Code session. No round limit. This roster has not run. | OpenRouter key (zero data retention off) + a Claude subscription + a Claude Code session | $9.25 / $329.65 |
+| `plan-china-high-council` | An alternative to `plan-high-council`, not a replacement: three proposers and a layered review panel of eight judge seats in three layers, eight models from Chinese companies, no alternatives stage and no deep dive. It needs the zero-data-retention setting of your OpenRouter account switched off (Qwen 3.8 Flash and Qwen 3.8 Max have no zero-data-retention host). The criteria stage is answered through your Claude subscription and the skeleton, build, revise, handoff and decider stages by your Claude Code session. No round limit. The upper estimate is not a spending ceiling. This roster has not run. | OpenRouter key (zero data retention off) + a Claude subscription + a Claude Code session | $19.48 / $564.46 |
 | `local-ollama` | Every seat on your own machine, through Ollama. | Ollama and the models pulled | $0 / $0 |
 
 The first figure is what the chain's own assumptions expect (the typical output of a review; every round up to the cap on a chain that has a round limit, and three top-layer reads on the shipped planning chains, which have none); the second is the most the planned calls could cost
@@ -84,6 +84,22 @@ Run `npx the-high-council council doctor` to see which of your own keys are
 set, which shipped chains you can already run with them, and what each would cost - before
 spending anything. Where it falls short: [Known limits](KNOWN-LIMITS.md#known-limits-stated-plainly).
 
+**Rough planning cost.** For ordinary three-layer planning with the standard ladder,
+see `--dry-run` or the MCP `dry_run` tool. Their text and optional `planningForecast`
+JSON field show a typical cost with shorter and longer scenarios. A run can cost more
+than the long scenario. The expected and upper estimates still use the chain's own
+assumptions. The scenarios leave those figures and all spending checks unchanged.
+Your spending limit can stop the run.
+
+These scenarios draw on three plans, two of them related. They assume one, two or four
+top-layer reads, up to your round limit. They use the resolved seats, price tiers and
+pins, without assuming a host discount. For a judge with little matching data, they
+use a pooled output size. The calculation allows for larger reviews, exchanges and
+follow-ups. The CLI counts a supplied task and skips the opening for a supplied draft.
+MCP uses the assumed task size. Subscriptions, extra context, an optional final review
+and creative stages are excluded. The scenarios are absent on resume, for unsupported
+configurations and when a paid seat lacks a price.
+
 ## Your first ten minutes
 
 New to API keys, or to this? This path costs nothing until step 4, and step 4 tells you the price
@@ -104,7 +120,7 @@ before anything is spent.
        npx the-high-council --task tasks/my-first-task.md --chain plan-mini-council --dry-run
        npx the-high-council --task tasks/my-first-task.md --chain plan-mini-council --max-usd 12
 
-   `plan-mini-council` expects $9.52, with an upper estimate of $530.17. The expected figure is under the default cap and the upper estimate is not,
+   `plan-mini-council` expects $8.14, with an upper estimate of $364.90. The expected figure is under the default cap and the upper estimate is not,
    so the run command carries `--max-usd 12`: the screen that asks for your limit suggests $12, and you type the number you accept (12 is also Claude Desktop's setting; the upper estimate counts a judge's re-asks and the network retries only at their expected cost and leaves out some other calls, so only the limit is a bound). Every paid run stops before a call that, by THC's estimate, would pass the limit you typed; estimates can be low, so a run can end above it. A run stopped at its limit keeps what it paid for but has no plan yet; a limit below the upper estimate can stop a run that uses a lot of its allowance (resume it: the screen asks for a new, higher total). This chain has no round limit, so both figures rest on an assumption: the expected figure counts three top-layer reads at a typical climb, and the upper estimate seven with every revision the ladder allows below each (a number you type with `--rounds` replaces it); a run that agrees at its first read costs less than the expected figure. A swing between judge layers also pauses the run (exit 3) and leaves a file for the Claude Code session, or you, to answer.
 
    The plan lands in `runs/<time>/deliverable.md`; the argument behind it is in `BOARD.md`.
@@ -603,8 +619,9 @@ Now three kinds of reply pause the run instead (exit 3) and write `NEEDS-<stage>
 - a reply that looks like JSON, was not cut off, closes its last brace, and still does not parse
   after every repair `parseJson` makes (in a panel's verdict, the exchange inside a judge layer,
   the final read, and a critic in a chain that stops at the first pass);
-- a sign-off table with one row per criterion whose rows cannot be matched to the criteria, not
-  even by position (in a panel's verdict);
+- a sign-off table with as many rows as the list but with unmatched labels in a panel verdict.
+  The judge uses each listed ID once with a verdict and evidence. Labels bind the rows in any order.
+  Never infer the judge's intent from row order.
 - an exchange post, or an answer to one, that names an objection id one character away from
   exactly one id the judge was shown (in the exchange inside a judge layer).
 
@@ -613,20 +630,21 @@ the harness checks it before it reads it:
 
 - an almost-JSON reply: the same reply with its JSON fixed, taken only if, with JSON punctuation
   and white space left out, it reads word for word like the original;
-- a table: the criterion text of a row the request names (a row whose words did not fit the criterion at its
-  position), set to the exact text of the criterion at that row's position. A verdict, evidence, a
-  failure or a rating never changes, and a row the judge did not write is never added;
+- For an unmatched table, decline by writing the original back unchanged. The review stays unresolved.
+  An older pause may offer to expand a label that already identifies the criterion at its position
+  to its exact sentence. Keep every verdict, evidence entry, failure and rating unchanged.
 - an objection id: the id the request names, set to the id the judge was shown (the id one character
   away), if the post or answer clearly means that objection. A stance, a reason, a quote or an answer never
   changes.
 
-Writing the original back unchanged declines the repair: the reply is then read as it would be
-without one (an abstention, or the usual re-ask). A stage is repaired once. Answer a repair before
-you change a ruling, a criterion or the draft: if the seat's prompt changes before the run
-resumes, the repair is set aside and the seat is asked again, and paid again.
+Writing the original back unchanged declines the repair. The same checks still apply.
+A stage is repaired once. A decline grants no further call. Handle the request before changing
+a ruling, a criterion or the draft. A changed request can invalidate the repair and a further
+call can cost money.
 
 Over MCP, `external_prompt` shows such a stage with `repair` and its kind, and `repair_reply`
-answers it (`text`, `restore_rows`, `ids` or `decline: true`); `submit_stage` refuses it, because its
+answers it. Follow the options in `answerWith`. Use `decline: true` on an ambiguous or contradictory label.
+`submit_stage` refuses a repair because its
 record would replace the paid one. From a terminal, write the answer under a `.partial` name and
 rename it, as above.
 
@@ -764,7 +782,7 @@ Then drive it with these tools:
 | `external_prompt` | The prompt a paused external stage is waiting on - **read it with this, not by opening the file**; the prompts are routinely tens of thousands of tokens and most clients silently truncate a file read. `waiting` lists every stage the run waits on (a panel of external critics pauses together); pass `stage` for another one's prompt. A long prompt can be read in pages: `max_chars` (500 or more) and `part` (from 1); the answer then says `part`, `parts` and `total_chars` |
 | `prepare_stage_prompt` | Write a self-contained bundle for a paused stage, so a driving session doing other work at the same time can dispatch it to a fresh subagent instead of authoring it inline - see [`docs/dispatch-pattern.md`](docs/dispatch-pattern.md). Pass `stage` to bundle another waiting stage than the first; it is written to `stage_prompt-<stage>.md`. A stage that waits for a repair is refused: answer it with `repair_reply` |
 | `submit_stage` | Answer a paused stage; the run resumes once every stage it waits on has an answer. Optional `claimed_by` records who's answering; optional `answered_model` records which model the session says wrote the answer (its own statement, never checked); a second submission for an already-answered stage no longer errors - it's kept as `<stage>.late.md` with a warning instead of being rejected. Optional `session_reads` (the project files the session read for its answer) and `excerpt_answers` (its answers to the text requests the stage's prompt lists) are listed in the tool: the harness cuts the lines itself, scans them for keys and shows the text to every later seat; an answer that carries either field is refused as a whole, with nothing written, when the field is not in the form the tool lists or holds a key-shaped string |
-| `repair_reply` | Answer a stage that waits for a repair of its seat's paid reply: `text` (the same words, JSON fixed), `restore_rows` (THC sets the criterion text of the rows the pause names to the criterion at their position), `ids` (THC sets an objection id a judge wrote one character off to the id it was shown) or `decline: true` (the original back); a stage is repaired once, and the original stays in the run folder |
+| `repair_reply` | Answer a stage that waits for a repair of its seat's paid reply: `text` (the same words, JSON fixed), `restore_rows` (only when offered for a label that already identifies its criterion), `ids` (THC sets an objection id a judge wrote one character off to the id it was shown) or `decline: true` (the original back); a stage is repaired once, and the original stays in the run folder |
 | `resume_run` | Resume a paused run, or ask for a new, higher total on one its limit stopped (the person types it in the dialog). To use a total the person has already said, pass `max_usd` with `person_words`, their own words with the number in them: the record keeps the words and that you relayed them. On a run with a paid seat a figure without the person's words is refused, and a session never suggests one. A call with `person_words` answers `relayed`: `false` when nothing was recorded or used, else `{ gate, figure, state }` where `consumed` carries `old_usd` and `new_usd`, `closed` carries `code` and `reason` (the run goes on under its old limit and a new screen waits), and `recorded` means not used yet (`resume_run` without `max_usd` continues it). A run stopped at an approval of excerpts of your project is not resumed (nor does `submit_stage` resume it): the answer names the gate and what it waits for, with exit code 26 (0.8.4). To let the person raise the limit at a resume that is not a stop, pass `raise_limit: true` (not together with `max_usd` or `person_words`; refused for a run held to a cap per provider, whose caps are raised one at a time, when the run stops at one): the dialog asks them for the new total with nothing pre-filled, and the answer carries `raised`: `false` when nobody was asked, else `{ gate, state }` where `consumed` carries `old_usd` and `new_usd`, `closed` carries `code` and `reason`, `declined` and `pending` mean no total was given; a client without the dialog gets the same awaiting answer as at a stop |
 | `read_run_file` | Read any file from a run folder (`report-partial.json` for a run the cap stopped) |
 | `list_runs` | Past runs |

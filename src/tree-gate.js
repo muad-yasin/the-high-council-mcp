@@ -4,7 +4,8 @@
 //   - the person types the first characters of the frontier key before the y/N (the text's last line says which), so a stray "y" cannot approve what was not read;
 //   - an approval is usable once, inside the gate's lifetime (ten minutes): `recordTreeUse` is the single place an approval is spent, and an expired or used gate approves nothing and writes nothing.
 // This file reads no environment variable and no command-line argument: how a verb was asked is src/tree-cli.js's business, and nothing it is given can approve (test/tree-approve.test.js scans for that).
-import { mkdirSync, openSync, closeSync, writeSync, fsyncSync, renameSync } from 'node:fs';
+import { mkdirSync, openSync, closeSync, renameSync } from 'node:fs';
+import { writeAndSync } from './atomic-publication.js';
 import { join } from 'node:path';
 import { answerGateAsSession, readGateAnswer, readGateText, recordUse, requestGate, textSha256 } from './gate.js';
 import { answerAtTerminal } from './gate-cli.js';
@@ -27,7 +28,7 @@ export function requestTreeGate(rootDir, { kind, text, requestedBy }, { now = ()
   const rel = `${TREE_DIR}/${GATE_TEXT_DIR}/${kind}-${textSha256(Buffer.from(text, 'utf8')).slice(0, 16)}.txt`;
   const tmp = `${join(rootDir, rel)}.tmp-${process.pid}`;
   const fd = openSync(tmp, 'w');
-  try { writeSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
+  try { writeAndSync(fd, text); } finally { closeSync(fd); }
   renameSync(tmp, join(rootDir, rel));
   return requestGate(rootDir, { kind, textPath: rel, ...(expiresAt === undefined ? {} : { expiresAt }), ...(requestedBy ? { requestedBy } : {}) }, { now });
 }

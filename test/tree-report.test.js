@@ -103,10 +103,20 @@ test('M6 exit 14 (report half): the two figures, each against its own source, in
 test('the gate\'s verdict is shown: a record the gate trusts says ok with no problems; a settlement it cannot prove says not ok and names the problem and its reservation key', () => {
   const good = buildTreeReport(clean().t.rootDir, { work: '/' });
   assert.deepEqual(good.gate, { ok: true, problems: [] });
-  const k = row5();
+  const k = kidTree({ lines: [[[reservedLine('r1', 1.0, 'build'), settledLine('r1', 'recorded', 0.6)]]] });
   const bad = buildTreeReport(k.t.rootDir, { work: k.t.work });
   assert.equal(bad.gate.ok, false);
   assert.deepEqual(bad.gate.problems.map(p => [p.code, p.keys]), [['settlement_without_evidence', [`${IDS[0]}:r1`]]]);
+});
+
+test('a contradictory receipt also leaves an unkeyed problem in the report', () => {
+  const { t } = row5();
+  const report = buildTreeReport(t.rootDir, { work: t.work });
+  assert.equal(report.gate.ok, false);
+  assert.deepEqual(report.gate.problems.map(p => [p.code, p.keys]), [
+    ['usage_unreadable', []],
+    ['settlement_without_evidence', [`${IDS[0]}:r1`]],
+  ]);
 });
 
 test('deterministic bytes: the same record gives the same file twice, and from a COPY of the working folder at another path; the file is the only thing added', () => {

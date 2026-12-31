@@ -2,6 +2,7 @@
 // `ending` in report.json, `passed` true); (2) a layered chain whose writer is the handler's own session waits at the build check (exit 3, NEEDS-build-check-1.md), an answer that is no answer is moved aside and the run waits again, and a good_to_build ends it agreed
 // (exit 0); (3) the same chains with the wording HELD end as they always did. Offline, $0 (mock seats).
 import test from 'node:test';
+import { submitStageAnswer } from '../src/stage-submission.js';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -26,6 +27,61 @@ const project = (config, name = 'bc') => {
 };
 const report = p => JSON.parse(readFileSync(join(p.runDir(), 'report.json'), 'utf8'));
 const PLAN = '# Plan\n\n1. Boil the water.\n';
+
+test('a refused check is still pending if its first archive operation failed', () => {
+  const p = project(chain(SESSION));
+  assert.equal(p.run(['--chain', 'bc', '--task', 'tasks/t.md']).status, 3);
+  const dir = p.runDir();
+  const resume = () => p.run(['--resume', dir]);
+  const give = (stage, text) => submitStageAnswer(dir, stage, text, { claimedBy: 'same writer' });
+  assert.equal(give('build', PLAN).isDuplicate, false);
+  assert.equal(resume().status, 3);
+  const label = 'build-check-1';
+  assert.equal(give(label, 'Looks fine to me.').isDuplicate, false);
+  // A file in the way blocks the first link, before the archive can identify the move.
+  writeFileSync(join(dir, 'superseded'), 'occupied', { flag: 'wx' });
+  const held = resume();
+  assert.match(held.stderr + held.stdout, /Cannot file the refused answer/);
+  const read = name => readFileSync(join(dir, name), 'utf8');
+  const files = ['run.json', label + '.md', label + '.usage.json', label + '.submission.json'];
+  const snapshot = files.map(read);
+  const changed = chain(SESSION);
+  changed.seats.critics[0].model = 'mock-critic-passer';
+  writeFileSync(join(p.dir, 'chains', 'bc.json'), JSON.stringify(changed));
+  for (let i = 0; i < 2; i++) {
+    assert.equal(resume().status, 2);
+    assert.deepEqual(files.map(read), snapshot);
+    assert.equal(read('superseded'), 'occupied');
+    assert.equal(existsSync(join(dir, 'report.json')), false);
+  }
+});
+
+test('a submitted build check that answers neither choice is kept aside and can be corrected', () => {
+  const p = project(chain(SESSION));
+  assert.equal(p.run(['--chain', 'bc', '--task', 'tasks/t.md']).status, 3);
+  const dir = p.runDir();
+  const resume = () => p.run(['--resume', dir]);
+  const give = (stage, text) => submitStageAnswer(dir, stage, text, { claimedBy: 'same writer' });
+  assert.equal(give('build', PLAN).isDuplicate, false);
+  assert.equal(resume().status, 3);
+  const label = 'build-check-1';
+  const refused = 'Looks fine to me.';
+  assert.equal(give(label, refused).isDuplicate, false);
+  const archive = join(dir, 'superseded');
+  const copy = readFileSync(join(dir, label + '.submission.json'), 'utf8');
+  const r = resume();
+  assert.equal(r.status, 3, r.stderr + r.stdout);
+  assert.match(r.stdout + r.stderr, /the handler's answer was refused/);
+  assert.equal(readFileSync(join(archive, label + '.1.submission.json'), 'utf8'), copy);
+  assert.equal(readFileSync(join(archive, label + '.1.md'), 'utf8'), refused);
+  assert.equal(existsSync(join(dir, label + '.md')), false);
+  assert.equal(existsSync(join(dir, 'report.json')), false);
+  assert.equal(give(label, JSON.stringify({ answer: 'good_to_build', reasons: 'No open objection.' })).isDuplicate, false);
+  const done = resume();
+  assert.equal(done.status, 0, done.stderr + done.stdout);
+  assert.equal(report(p).passed, true);
+  assert.equal(report(p).ending.refused_answers, 1);
+});
 
 test('REAL VERBS (1), T15i / T15s: a layered chain with no handling session ends AGREED with no build check - exit 0, `ending` agreed with basis no_handling_session, `passed` true, the verdict line says so; with the wording HELD the same chain exits 0 with no ending', () => {
   const p = project(chain({ provider: 'mock', model: 'mock-builder', lab: 'author' }));

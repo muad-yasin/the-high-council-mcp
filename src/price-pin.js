@@ -51,6 +51,17 @@ export function pinShapeProblem(seat) {
   return null;
 }
 
+// A supplied allowlist restricts the destinations. A malformed allowlist
+// must not turn into the full set of eligible hosts.
+export function validOnly(only) {
+  if (only === undefined) return true;
+  if (!Array.isArray(only) || only.length === 0) return false;
+  for (const host of only) {
+    if (typeof host !== 'string' || !host || host.trim() !== host || /[\u0000-\u001f\u007f]/.test(host)) return false;
+  }
+  return true;
+}
+
 // The slug OpenRouter's provider.ignore takes for the Open Inference host (the same slug plan-the-high-council carries in its own chain file). Matched exactly: nothing here shows OpenRouter treats a display name as the same entry.
 export { OPEN_INFERENCE };
 
@@ -90,7 +101,8 @@ export class PinRefused extends Error {
   constructor(seat, { field, got }) {
     const name = `${seat.provider}/${seat.model}`;
     // A-DRAFT (Builder D, 04 Nov 2026): the sentence for a malformed ignore list is new person-facing text for the one wording review.
-    if (field === 'extra.provider.ignore') super(`${name}: ${field} must be a list of host names like ["open-inference"]; found ${JSON.stringify(got) ?? 'not a value'}. This program always asks OpenRouter to skip the Open Inference host and cannot add that to what you wrote, so this call was not sent. Make ${field} a list of host names, or remove it.`);
+    if (field === 'extra.provider.only') super(`${name}: ${field} requires a nonempty list of host names. No request was sent.`);
+    else if (field === 'extra.provider.ignore') super(`${name}: ${field} must be a list of host names like ["open-inference"]; found ${JSON.stringify(got) ?? 'not a value'}. This program always asks OpenRouter to skip the Open Inference host and cannot add that to what you wrote, so this call was not sent. Make ${field} a list of host names, or remove it.`);
     else super(`${name}: ${field} must be an object like ${pinExampleOf(seat)}; found ${JSON.stringify(got) ?? 'not a value'}. The price limit cannot be built, so this call was not sent. Make ${field} an object, or remove it to use the table price.`);
     this.controlFlow = true;
     this.seat = name;
@@ -125,13 +137,17 @@ export class ZeroRetentionNoHost extends Error {
     this.controlFlow = true; this.seat = `${seat.provider}/${seat.model}`;
   }
 }
+export function hostIgnored(tag, ignore) {
+  const match = host => typeof host === 'string' && (tag === host || tag.startsWith(host + '/'));
+  return match(OPEN_INFERENCE) || (Array.isArray(ignore) && ignore.some(match));
+}
+
 function withZdr(seat, extra, hosts) {
   const base = plain(extra) ? extra : {};
   const own = base.provider?.only;
   const named = tag => own.some(e => typeof e === 'string' && (tag === e || tag.startsWith(`${e}/`)));
   // a host the seat's own provider.ignore bans is not allowed either (0.8.4 release chores, 11 Nov 2026, the MiMo/PrimaLabs ban): the same subtraction orderFor makes for `order`, so the request never names a host in `only` that it also names in `ignore`
-  const ign = Array.isArray(base.provider?.ignore) ? base.provider.ignore.filter(g => typeof g === 'string') : [];
-  const open = hosts.filter(tag => !ign.some(g => tag === g || tag.startsWith(`${g}/`)));
+  const open = hosts.filter(tag => !hostIgnored(tag, base.provider?.ignore));
   const only = Array.isArray(own) ? open.filter(named) : [...open];
   if (only.length === 0) throw new ZeroRetentionNoHost(seat);
   return { ...base, provider: { ...(base.provider ?? {}), zdr: true, only } };
@@ -150,6 +166,7 @@ export function pinnedExtra(seat, extra, size) {
   if (seat?.provider !== 'openrouter') return extra;
   const bad = pinShapeProblem({ ...seat, extra });
   if (bad) throw new PinRefused(seat, bad);
+  if (!validOnly(extra?.provider?.only)) throw new PinRefused(seat, { field: 'extra.provider.only' });
   const badIgnore = ignoreShapeProblem({ ...seat, extra });
   if (badIgnore) throw new PinRefused(seat, badIgnore);
   extra = withHostBlock(extra);                                                    // FIRST: before the preference (orderFor reads the ignore list) and before every early return below

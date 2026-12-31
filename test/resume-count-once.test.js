@@ -130,3 +130,39 @@ test('across sittings: a call settled without a usage file in an earlier sitting
   usage(d, 'b-stage.usage.json', { usd: 0.25, basis: 'token_priced' });                          // a file that arrived after the report
   near(runSpentUsd(d), 1.15, 'and a file added since is in it too');
 });
+
+// Check the writer's actual bytes. Handwritten historical lines do not
+// exercise the post-report fields used by the CLI.
+for (const [phase, flags] of [
+  ['historical', {}],
+  ['ordinary', { usageById: true }],
+  ['post-report', { usageById: true, afterReport: true }],
+]) test('the closed schema accepts the ' + phase + ' writer and rejects misplaced payment markers', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { openReservations, RESERVATIONS_FILE } = await import('../src/spend-reservations.js');
+  const Ajv2020 = (await import('ajv/dist/2020.js')).default;
+  const schema = JSON.parse(readFileSync(new URL('../schemas/spend-reservations-v1.json', import.meta.url), 'utf8'));
+  const validate = new Ajv2020({ allErrors: true, allowUnionTypes: true, validateFormats: false }).compile(schema);
+  const d = folder();
+  const writer = openReservations(d, flags);
+  const id = writer.reserve({ label: phase === 'post-report' ? 'digest' : 'build', seat: 'mock/mock-priced', usd: 1 });
+  writer.settle(id, { outcome: 'recorded', usd: 0.125, basis: 'token_priced' });
+  const [reservation, settlement, end] = readFileSync(join(d, RESERVATIONS_FILE), 'utf8').split('\n');
+  assert.equal(end, '');
+  const r = JSON.parse(reservation), s = JSON.parse(settlement);
+  assert.equal(r.usageById, flags.usageById);
+  assert.equal(r.afterReport, flags.afterReport);
+  assert.equal(validate(r), true, JSON.stringify(validate.errors));
+  assert.equal(validate(s), true, JSON.stringify(validate.errors));
+  const { usageById, afterReport, ...old } = r;
+  assert.ok(validate(old));
+  for (const bad of [
+    { ...old, afterReport: true },
+    { ...old, usageById: false },
+    { ...old, usageById: 'true' },
+    { ...old, usageById: true, afterReport: false },
+    { ...s, usageById: true },
+    { ...s, usageById: true, afterReport: true },
+    { ...r, task: 'outside the schema' },
+  ]) assert.equal(validate(bad), false, JSON.stringify(bad));
+});

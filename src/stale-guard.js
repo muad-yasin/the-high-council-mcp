@@ -13,6 +13,21 @@
 
 import { createHash } from 'node:crypto';
 
+// A controlled proposal route is pinned as a whole. A wording-only change
+// that is permissible in the legacy cache is not an implicit new grant here.
+export function routeMismatch(route, current) {
+  if (!current) return 'unchecked';
+  if (!current.method) return 'method_unavailable';
+  if (route.method.id !== current.method.id || route.method.version !== current.method.version
+      || route.creative.version !== current.version) return 'method_changed';
+  if (route.creative.words !== current.words) return 'wording_changed';
+  if (route.engineering !== current.engineering) return 'configuration_changed';
+  if (route.creative.brief !== current.brief) return 'brief_changed';
+  if (route.scope !== current.scope || route.grant !== current.grant || current.revoked) return 'authority_changed';
+  if (route.seed !== current.seed) return 'assignment_changed';
+  return null;
+}
+
 const PASS_LABEL = /^(?:panel|critique|revise|allocator|ldebate|lreply|rule|conflict)-(\d+)(?:-|$)/;
 /** The pass a stage label belongs to (`revise-N` is the reply to pass N), or null for a stage that belongs to no pass (criteria, skeleton, build, handoff, the build check ...). */
 export function passOfLabel(label) {

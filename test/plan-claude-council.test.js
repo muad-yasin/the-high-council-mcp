@@ -258,3 +258,16 @@ test('PCC-9 (session route): a shipped chain with no Claude seat is not a sessio
     }
   }
 });
+
+test('PCC the description counts every converted seat in both descriptions of the route', () => {
+  function check({ seats, description }) {
+    const models = Object.values(seats).flat().filter(s => s?.provider === 'anthropic');
+    assert.equal(models.length, 11);
+    assert.equal((description.match(/\beleven model seats\b/gi) ?? []).length, 2);
+    assert.match(description, /With --claude-route session the eleven model seats are answered by Claude Code sessions/);
+  }
+  check(chain);
+  assert.throws(() => check({ ...chain, description: chain.description.replace('the eleven model seats', 'the ten model seats') }), assert.AssertionError);
+  const seats = { ...chain.seats, proposers: chain.seats.proposers.slice(1) };
+  assert.throws(() => check({ ...chain, seats }), assert.AssertionError);
+});

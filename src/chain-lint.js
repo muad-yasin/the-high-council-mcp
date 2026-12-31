@@ -6,6 +6,7 @@
 import { providerNames, keyDestinationReasons } from './providers.js';
 import { NOTES_ITEM_CHARS_DEFAULT, NOTES_ABOUT_CHARS_DEFAULT, NOTES_TEXT_MAX_DEFAULT, NOTES_ABOUT_MAX_DEFAULT } from './review-notes-lane.js';
 import { validateSeatRole } from './seat-role.js';
+import { unsupported, unsupportedRun } from './unsupported-run.js';
 import { ALLOWED_TOOLS } from './tools.js';
 import { priceOf, SEAT_DEFAULT_MAX_TOKENS } from './cost.js';
 import { reasoningProblems } from './reasoning.js';
@@ -21,7 +22,7 @@ import { hasHandlingSession } from './ending.js';
 import { labProblem, labUnsafeMessage, labSuggestion } from './lab-safety.js';
 import { findSeatByLab, labOf, resolveChainSeats, duplicateLabSlots, everySeatOf, isOfflineMockChain, SIGNOFF_MODES, modelIdentity, seatIdentity } from './chain.js';
 import { deniedSeatsOf } from './denied-models.js';
-import { pinShapeProblem, pinExampleOf, ignoreShapeProblem, openRouterSeatsOf, OPEN_INFERENCE } from './price-pin.js';
+import { pinShapeProblem, pinExampleOf, validOnly, ignoreShapeProblem, openRouterSeatsOf, OPEN_INFERENCE } from './price-pin.js';
 import { BUILDER_KINDS } from './builder-kind.js';
 import { seatBillingRefusal, BILLING_CAP_IDS, MOCK_BILLS_FIELD } from './caps.js';
 
@@ -51,6 +52,10 @@ const KNOWN_SEAT_KEYS = ['criteria', 'builder', 'reviser', 'finalist', 'skeleton
  */
 export function lintChain(config, filePath = '<chain>') {
   const findings = [];
+  if (unsupportedRun(config)) {
+    findings.push({ kind: 'unsupported-run-revision', message: unsupported,
+      fix: 'For an ordinary run, remove the unsupported settings.' });
+  }
   const seats = config?.seats || {};
 
   // 1. Missing stage contract: a seat under an unrecognized key is wired to
@@ -1281,6 +1286,13 @@ export function lintChain(config, filePath = '<chain>') {
   // invalid-provider-ignore (0.8.4, his decision 8 of 28 Okt 2026): every OpenRouter call carries "open-inference" in provider.ignore (src/price-pin.js). An `extra.provider.ignore` that is not a list of strings cannot take it, so invoke() would refuse the seat at its
   // first call (PinRefused, nothing sent): said here first, for every chain. The rule is price-pin.js's ignoreShapeProblem, so the two cannot disagree. A-DRAFT (Builder D, 04 Nov 2026): the sentences are new person-facing text for the one wording review.
   for (const seat of everySeatOf(resolved) || []) {
+    if (seat?.provider === 'openrouter' && !validOnly(seat.extra?.provider?.only)) {
+      findings.push({
+        kind: 'invalid-provider-only',
+        message: `${seat.provider}/${seat.model}: extra.provider.only requires a nonempty list of host names.`,
+        fix: `In ${filePath}, list the hosts this seat may use.`,
+      });
+    }
     const bad = ignoreShapeProblem(seat);
     if (!bad) continue;
     findings.push({

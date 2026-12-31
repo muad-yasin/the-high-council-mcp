@@ -7,7 +7,8 @@
 //   STOP_CAUSES, STOP_STATUS (cause -> run status, mirroring budget_stopped), stoppedFileOf(cause).
 //   isAdviceFolder(dir): the folder of an advice call that an earlier version made (the add-on was removed in 0.8.4); such a folder is never resumed, handed off or counted as a passed plan.
 // No imports beyond node: every reader (run-status, spend, the MCP server, the CLI) may import this.
-import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, unlinkSync } from 'node:fs';
+import { writeAndSync } from './atomic-publication.js';
 import { dirname, join } from 'node:path';
 
 export const STOPPED_SCHEMA = 'stopped/1';
@@ -34,7 +35,7 @@ export const stoppedFileOf = cause => `STOPPED-${cause}.json`;
 export function writeAtomic(path, text) {
   const tmp = `${path}.tmp-${process.pid}`;
   const fd = openSync(tmp, 'w');
-  try { writeSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
+  try { writeAndSync(fd, text); } finally { closeSync(fd); }
   renameSync(tmp, path);
   let dfd;
   try { dfd = openSync(dirname(path), 'r'); fsyncSync(dfd); } catch { /* a folder fsync is unsupported on some platforms; the rename is done */ } finally { if (dfd !== undefined) closeSync(dfd); }

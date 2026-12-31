@@ -11,6 +11,7 @@
 //                                                    the estimator prices the LONGEST. [] only for a row that has its own system pricing (the advise rows). An unknown label THROWS: a row without a rule is a bug.
 import * as R from './roles.js';
 import { held } from './held-roles.js';
+import { candidateRun } from './run-revision.js';
 import { shortExchangeOn } from './short-exchange.js';
 import { ratingsDemanded } from './ratings-demand.js';
 import { sortingOn } from './sorting.js';
@@ -27,6 +28,7 @@ import { noteDebateBuild, noteJudgeBuild, noteTitleBuild, withoutNotes } from '.
 import { handoffPrompt } from './handoff-prompt.js';
 import { ARGUED_SYSTEM } from './argued.js';
 import { SECURITY_REVIEW_SYSTEM, SECURITY_REVIEW_LABEL } from './security-review.js';
+import { withCriterionWords } from './prompts/criterion-ids.js';
 export const labOf = seat => seat.lab || seat.provider;
 export const noQuoteMarksOn = config => config?.debate_hygiene?.noQuoteMarks === true;
 /** TAGS SHOWN (A-DRAFT): once the rating demand is in force (src/ratings-demand.js: a layered unanimous chain and the held word `ratingDemand` recorded) the writer's revise and dispute prompts say once what the number on an objection is (roles.js SEVERITY_WRITER_SENTENCE). Otherwise the system text is unchanged. */
@@ -146,8 +148,14 @@ const titled = (config, seat, job, system) => {
   noteTitleBuild(seat, job, text ? personaOf(seat) : null);
   return text ? placeBeforeReplyFormat(system, text) : system;
 };
-export const proposerSystemFor = (config, seat, open) => titled(config, seat, 'propose', R.proposerSystem(open));
-export const replySystemFor = (config, seat, guard) => withHeldNote(config, titled(config, seat, 'reply', R.replySystem(guard)), 'noQuoteGloss');
+// Controlled mock comparisons use the existing held-text seam. A serialized
+// chain can never request a variant. Canaries and architecture replies omit it.
+const trial = (runRevision, seat, key, system) =>
+  seat?.provider === 'mock' && candidateRun(runRevision) ? held(key)?.(system) ?? system : system;
+export const proposerSystemFor = (config, seat, open, runRevision) =>
+  trial(runRevision, seat, 'neutralProposal', titled(config, seat, 'propose', R.proposerSystem(open)));
+export const replySystemFor = (config, seat, guard, runRevision) =>
+  trial(runRevision, seat, 'keepObservation', withHeldNote(config, titled(config, seat, 'reply', R.replySystem(guard)), 'noQuoteGloss'));
 // 0.8.4 cache part (b)1 (src/cache-order.js): the new prompt order writes a judge's persona block ONCE per seat, at the end of the welcome, and composes the rest of the system text without it. `withoutPersonaBlock(fn)` runs a
 // (synchronous) composition with personaSystemFor returning its text unchanged and leaving no note; `judgePersonaBlockFor` asks personaSystemFor itself for the block, so there is ONE decision about what a judge's persona is.
 let personaSuppressed = false;
@@ -392,5 +400,9 @@ const RULES = [
 export function systemTextsFor(label, config, seat) {
   const rule = RULES.find(([re]) => re.test(label));
   if (!rule) throw new Error(`estimateChainRows: the row "${label}" has no system-text rule (src/stage-system.js RULES): add one, so the estimate counts the text invoke() will send`);
-  return withoutNotes(() => rule[1](config, seat));   // the estimator prices a prompt; it does not send one, so it leaves no note (src/persona-record.js)
+  // Estimate the larger of the fresh and continuation prompts. The
+  // run-start layout check also needs to exercise both.
+  const texts = withoutNotes(() => rule[1](config, seat));
+  const kind = /^(?:panel|critique|final-read)-/.test(label) ? 'panel' : /^ldebate-/.test(label) ? 'debate' : null;
+  return kind ? [...texts.map(text => withCriterionWords(text, kind)), ...texts] : texts;   // the estimator prices a prompt; it does not send one, so it leaves no note (src/persona-record.js)
 }

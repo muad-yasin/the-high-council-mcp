@@ -13,6 +13,7 @@
 // `passed` is never set by the ending (G11: it keeps its meaning, "the panel signed off on the final draft under the chain's sign-off rule"). The kinds 'stopped' and 'waiting' are NOT report.json values: a stop
 // is a report-partial.json (the run has no report.json), and waiting at the build check is the NEEDS file plus run_status.
 // An ending is recorded only on a layered run that reached layer 3's sign-off. A run that ended any other way (round cap, stall, finish, a stop) has none: its readers fall back to `passed` as before.
+import { CANDIDATE_RUN } from './run-revision.js';
 import { finalReadBlocksAgreement, finalReadClears } from './final-read.js';
 
 export const ENDING_KINDS = Object.freeze(['agreed', 'signed_off_at_top_not_agreed']);
@@ -52,15 +53,26 @@ function endingCore({ agreement, check, handling, finalSha, finalRead }) {
 
 const finalReadOf = x => x?.finalRead ?? x?.final_read;
 
+function awaitingOwner(x) {
+  const review = (x?.signed_text ?? x?.signedText)?.review;
+  const rows = (x?.severity ?? x?.severityRun)?.sustains;
+  // Refusing to resume an older private revision must never clear
+  // a hold recorded by that revision in a historical report.
+  const known = version => version === CANDIDATE_RUN.version ||
+    ['0.8.5-dev.1', '0.8.5-dev.2', '0.8.5-dev.3', '0.8.5-dev.4'].includes(version);
+  return (Array.isArray(rows) && rows.some(r => known(r?.version) && r.holding))
+    || (known(review?.version) && Array.isArray(review.open) && review.open.some(r => r.holding));
+}
+
 /** What a recorded `ending` says about agreement: true (agreed), false (not agreed), null (no ending: the reader keeps its own rule). */
-export const endingAgrees = x => (x?.ending && typeof x.ending === 'object' ? x.ending.kind === 'agreed' : null);
+export const endingAgrees = x => awaitingOwner(x) ? false : (x?.ending && typeof x.ending === 'object' ? x.ending.kind === 'agreed' : null);
 
 /**
  * THE agreement predicate, shared by every reader (the exit code of a run, --rematch and --replay, the verdict line, the BOARD banner, run_status, the outcome, the exports). `x` is a result (camelCase `finalRead`) or a
  * report (`final_read`). With an `ending` it decides (agreed, and no final-read objection); without one (every run folder written before M1, and every run that ended any other way) it is what it was: `passed` plus the final read.
  */
 export const isAgreed = x => {
-  if (!x) return false;
+  if (!x || awaitingOwner(x)) return false;
   if (x.ending && typeof x.ending === 'object') return x.ending.kind === 'agreed' && !finalReadBlocksAgreement(finalReadOf(x));
   return x.passed === true && !finalReadBlocksAgreement(finalReadOf(x));
 };
@@ -68,6 +80,7 @@ export const isAgreed = x => {
 /** The negative reading the exit sites used (`passed === false || the final read blocks`): a result with no `passed` and no `ending` is not called "not agreed" by it. */
 export const endsNotAgreed = x => {
   if (!x) return false;
+  if (awaitingOwner(x)) return true;
   if (x.ending && typeof x.ending === 'object') return x.ending.kind !== 'agreed' || finalReadBlocksAgreement(finalReadOf(x));
   return x.passed === false || finalReadBlocksAgreement(finalReadOf(x));
 };

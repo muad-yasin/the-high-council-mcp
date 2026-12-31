@@ -2,7 +2,8 @@
 // person test, what is recorded. The real command and the tool are in test/accept-flow.test.js.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { acceptanceQuoteOf, askAcceptance } from '../src/accept-run.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openObjectionsOf, acceptanceBinding, acceptanceQuoteText, sessionMayAccept, acceptanceRefusal, acceptanceLine, withAcceptance, withoutAcceptance, stripAcceptanceLines, chooserWords, acceptanceReasonProblem } from '../src/acceptance.js';
@@ -12,6 +13,33 @@ import { requestGate, answerGate, acceptancesOf, answerAcceptanceAsSession, text
 
 const OBJ = (id, extra = {}) => ({ id, lab: 'la', criterion: 'C1', problem: `problem of ${id}`, ...extra });
 const REPORT = { ending_word: 'round_cap', passed: false, delivered_text: { sha256: 'a'.repeat(64), same_as_signed: true }, dispute: { open_objections: [OBJ('O-bbbbbbbb'), OBJ('O-aaaaaaaa'), OBJ('O-aaaaaaaa'), OBJ('O-cccccccc', { closed_by: 'final_read' }), { lab: 'la', problem: 'no id' }] } };
+
+test('a cut without a dispute binds its actual closing list or refuses the acceptance before asking', () => {
+  const prior = OBJ('O-dddddddd');
+  const current = [OBJ('O-01234567')];
+  const base = { ...REPORT, dispute: undefined, ending_word: 'finish_chosen', stop_kind: 'budget_stop',
+    lastCritique: { failures: [prior] }, panelVerdicts: [{ lab: 'la', cut: true, verdict: 'objected' }] };
+  const make = rows => ({ ...base, signed_text: { open_objections: 1, ...(rows === undefined ? {} : { open_at_finish: rows }) } });
+  const dir = mkdtempSync(join(tmpdir(), 'thc-cut-'));
+  writeFileSync(join(dir, 'HANDOFF.md'), 'Plan');
+  const write = r => writeFileSync(join(dir, 'report.json'), JSON.stringify(r));
+  write(make(current));
+  const q = acceptanceQuoteOf(dir, 'r');
+  assert.equal(q.refusal, undefined);
+  assert.deepEqual(q.objections, current);
+  assert.ok(q.body.includes(current[0].id) && !q.body.includes(prior.id));
+  assert.equal(sessionMayAccept({ report: q.report, meta: {} }).why, 'person_stop');
+  // Pre-repair reports lack the closing list. Do not infer it from the previous round.
+  for (const rows of [undefined, null, {}, [], [null], [{ ...prior, id: 'bad' }], [prior, prior]]) {
+    write(make(rows));
+    assert.equal(askAcceptance(dir, 'r').code, 'incomplete_review');
+  }
+  write({ ...base, signed_text: { open_objections: 2, open_at_finish: [prior, prior] } });
+  assert.equal(askAcceptance(dir, 'r').code, 'incomplete_review');
+  assert.deepEqual(readdirSync(dir).sort(), ['HANDOFF.md', 'report.json']);
+  write({ ...make(undefined), panelVerdicts: [] });
+  assert.deepEqual(acceptanceQuoteOf(dir, 'r').objections, [prior], 'ordinary completed rounds keep their original binding');
+});
 
 test('P1 the open objections: the dispute record\'s, minus those the final read closed, one per id, sorted; the last critique\'s failures when there is no dispute record', () => {
   assert.deepEqual(openObjectionsOf(REPORT).map(o => o.id), ['O-aaaaaaaa', 'O-bbbbbbbb']);

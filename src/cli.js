@@ -5,7 +5,8 @@ import { join, dirname, resolve, basename, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stopShaOf, spendFinishDecision, spendFinishState, spendFinishAnswer, spendFinishNote, SPEND_FINISH_BAD, spendFinishUnrecordedNote, spendFinishWithdrawnNote, spendFinishContinuedNote, spendFinishNowDecision, finishNowNote, finishNowBeforeRounds, finishNowLimitFired, finishNowScreen } from './spend-finish.js';
 import { callGatesOf, finalReadOn } from './call-gates.js';
-import { setPauseCheck, setZeroRetention, setPauseFinishCheck, setNoMoneySitting, setJudgeReplayOnly, NotRunForLimit, earlyTasksFromReport, withBuilderTasks, recordedSpentOf, runChain, setWordingStamp, wordingKept, routeKept, runSingleStage, draftIncomplete, draftCutOff, checkSeats, everySeatOf, everySeatSlotsOf, resolveChainSeats, panelLabCount, setCache, setBudget, setCapBudgets, setReservationSink, budgetState, countEarlierSpend, setProgressHook, setChargeHook, setOutboundScan, setSpendFinish, resetFieldCuts, fieldCutsSoFar, ExternalPause, BudgetExceeded, RoundStopped, UnpricedSeat, PreflightBlocked, DraftTruncated, renderDisputeReviewBoard, pendingPauses, setRepairPauses } from './chain.js';
+import { withSavedReview } from './handoff-review.js';
+import { setPauseCheck, setZeroRetention, setPauseFinishCheck, setNoMoneySitting, setJudgeReplayOnly, NotRunForLimit, earlyTasksFromReport, recordedSpentOf, runChain, setWordingStamp, wordingKept, routeKept, runSingleStage, draftIncomplete, draftCutOff, checkSeats, everySeatOf, everySeatSlotsOf, resolveChainSeats, panelLabCount, setCache, setBudget, setCapBudgets, setReservationSink, budgetState, countEarlierSpend, restoreEarlierSpend, setProgressHook, setChargeHook, setOutboundScan, setSpendFinish, resetFieldCuts, fieldCutsSoFar, ExternalPause, BudgetExceeded, RoundStopped, UnpricedSeat, PreflightBlocked, DraftTruncated, renderDisputeReviewBoard, pendingPauses, setRepairPauses } from './chain.js';
 import { registerSeatKeys, seatKeyOf, labFromKey } from './seat-key.js';
 import { stampRow, personaUsageFields, personaPauseNote, scrubPersona } from './persona-record.js';
 import { secretShapesIn, secretRefusalLines, SecretShapedPrompt, assertOutboundClean, newAllowKey, inputValueHashes } from './outbound-scan.js';
@@ -15,6 +16,23 @@ import { savedPiiGateRefusal, chainLintLines, missingKeyLines, piiGateReport, pi
 import { BLOCKING_SEVERITIES } from './security-review.js';
 import { deriveRunStatus, waitingStages, ARTIFACTS_BLOCKED_FILE, RUN_FOLDER } from './run-status.js';
 import { acquireRunLock, RunLockedError } from './run-lock.js';
+import { checkPublication } from './atomic-publication.js';
+import { publicationIssue, recoverSubmissions, recordRepairUse } from './submission-recovery.js';
+import { recoverStageMove } from './stage-archive.js';
+import { hasRoute } from './route-store.js';
+import { unsupported, unsupportedRun } from './unsupported-run.js';
+import { currentStageSession } from './stage-client.js';
+import { ownerAt } from './owner-access.js';
+
+// Public commands cannot interpret the candidate's branch authority.
+function requireOrdinaryRun(dir, resume = false) {
+  if (hasRoute(dir)) {
+    console.error('Unsupported run revision');
+    process.exit(2);
+  }
+  const issue = resume ? publicationIssue(dir) : firstSubmissionProblem(dir);
+  if (issue) { console.error(issue); process.exit(2); }
+}
 import { createInterface as createReadlineInterface } from 'node:readline';
 import { spawnSync } from 'node:child_process';
 import { askLine, mayOffer, needsOfSeat, offerPriceRaise, resumeAtExit } from './price-raise.js';
@@ -39,9 +57,9 @@ import { excerptChannelOn } from './excerpt-channel.js';
 import { recordSessionReads, excerptBatch, recordUnaskedRequests, pendingExcerptCount, isExcerptLabel } from './excerpt-resume.js';
 import { pauseAtApproval, recordApproved, completeUsedGates } from './excerpt-pause.js';
 import { needsRequestsBlock } from './text-requests.js';
-import { readExcerpts, liveExcerpts, excerptsReportEntry, externalStageBlock, excerptIdSetsOf } from './excerpt-record.js';
-import { planChecksOf, planCheckLines } from './plan-checks.js';
-import { ladderExpectedWords, ladderUpperWords, summarise, tokensLine, formatUsd, priceOf, priceProblemOf, estimateChainRows, rowBillsThroughCap, priceTableLines, DEFAULT_ESTIMATE, SEAT_DEFAULT_MAX_TOKENS, smallestCapThatPasses, needsPrice, projectStage } from './cost.js';
+import { readExcerpts, liveExcerpts, excerptsReportEntry, externalStageBlock } from './excerpt-record.js';
+import { gapPlanOf, recordPlanChecks } from './record-plan-checks.js';
+import { ladderExpectedWords, ladderUpperWords, summarise, tokensLine, formatUsd, priceOf, priceProblemOf, estimateChainRows, rowBillsThroughCap, priceTableLines, DEFAULT_ESTIMATE, SEAT_DEFAULT_MAX_TOKENS, smallestCapThatPasses, needsPrice, projectStage, wouldBreach } from './cost.js';
 import { providerNames, envKeyName, keyFor, isKeyOptional, call, setOpenRouterSessionId, isRetryable, setRequestDeadlineAt, failureFactsOf, causeClassOf } from './providers.js';
 import { recordBudgetFinish, budgetFinishRecordFor, budgetPlainFinishRunState, budgetFinishStandsForContinue, capScopeSha256, relayedAnswersOf, declinedBySessionOf, rulingsOf, gatesOfKind, runCapAuthority, recordExcerptSwitchOn, excerptSwitchOf, excerptApprovalWaiting, excerptApprovalStops, requestGate, readGateAnswer, recordExcerptsRecorded, EXCERPT_APPROVAL_KIND, EXCERPTS_MAX, SHOWN_LINES_MAX, EXCERPT_LINE_NUMBER_MAX, readLedger as readGateLedger } from './gate.js';
 import { writeStoppedMarker, writeAtomic, stoppedFileOf, STOP_CAUSES, readStoppedMarker, isRoundStop, isAdviceFolder } from './stop-files.js';
@@ -50,7 +68,7 @@ const sha256Hex = text => createHash('sha256').update(text, 'utf8').digest('hex'
 import { DEMO_REQUEST } from './mock-demo.js';
 import { billedFieldsOf, discardedFieldOf } from './billed-facts.js';
 import { foldProviderReportedInto } from './provider-reported.js';
-import { foldCountedInto, countedSummaryOf, estimatedPartWords, settledWithoutFileOf, orphanSettledIdsOf } from './counted-spend.js';
+import { foldCountedInto, countedSummaryOf, estimatedPartWords, orphanSettledIdsOf } from './counted-spend.js';
 import { readCompletedRun, generateDigestText, writeDigest } from './dissent-digest.js';
 import { deniedReasonsOf, DeniedModel } from './denied-models.js';
 import { spendReport, costToday, treeIsAbandoned, usageSpendOf } from './spend.js';
@@ -68,11 +86,12 @@ import { parseCriteriaFile } from './criteria-kinds.js';
 import { lintCriteria } from './criteria-lints.js';
 import { keyEnvValue, keySource, keyProblem } from './key-env.js';
 import { applyEnvFile, envFilePathFor } from './env-file.js';
-import { resolveRun, recordedRouteOf, KEY_STOPS } from './resolve-run.js';      // 0.8.4 the Claude route: the one place a chain gets its route (src/claude-route.js decides, src/resolve-run.js orders the steps)
+import { resolveRun, recordedRouteOf, routeRecord, savedRoutingProblem, reviewReplayProblem, KEY_STOPS } from './resolve-run.js';      // 0.8.4 the Claude route: the one place a chain gets its route (src/claude-route.js decides, src/resolve-run.js orders the steps)
 import { routedSeatsWithoutWindow, skippedRoomLines } from './context-window.js';
 import { routeLines, resumeStopLines, readClaudeRouteSetting, sessionStopsLines } from './claude-route.js';
 import { resolveZeroRetention, zeroRetentionLines, readZeroRetentionSetting, zdrTableFor } from './zero-retention.js';
-import { decidePersonaForm, personaFormLines, personaFormFlagRefusal, PERSONA_FORM_HELP_LINES } from './persona-form.js';      // 0.8.4 the persona form for one run (--persona-form)
+import { personaFormLines, personaFormFlagRefusal, PERSONA_FORM_HELP_LINES } from './persona-form.js';
+import { personaForRun, personaRecord, settingsForScope, sideSettings, ladderEstimateConfig } from './saved-run-settings.js';      // 0.8.4 the persona form for one run (--persona-form)
 import { refreshZdrList } from './zdr-refresh.js';      // 0.8.4 the optional zero-retention setting
 import { CAPS_SETTING, parseCapsSetting, commandMaySpend, capsNotArmedSentence, capsRefusedClassOf, capsClassRefusalSentence, capsDryRunNote, capsDeferredStart, capsResumeClassOf, capsClassRefusalEntry, capsStartRefusalLine, perRunIsSet, capsWaitSentence, capsLogLine, readCapCeiling, capCeilingName, capsResumeVerdict, capsRaiseNameSentence, capsRaiseUnknownSentence } from './caps.js';
 import { capsStartRefusals, capsInForce } from './uncovered.js';
@@ -82,6 +101,7 @@ import { noteAddCommand } from './handler-notes.js';
 import { summaryAddCommand } from './summary-add.js';
 import { acceptCommand } from './accept-cli.js';   // 0.8.4 D2
 import { withAcceptance } from './acceptance.js';
+import { openForHumanReview } from './review-record.js';
 import { handoffPrompt, handoffPlanFileOf } from './handoff-prompt.js';
 import { harnessVersion, sittingEntry } from './version.js';
 import { writtenByRecord, textHashOf, keptLineOf, keptRouteLineOf } from './stale-guard.js';   // 0.8.4 T14: the record every stage gets of the code and sitting that wrote it
@@ -95,24 +115,25 @@ import { shortExchangeOn } from './short-exchange.js';
 import { stepOk } from './ladder-steps.js';
 import { relayCommand, rulingAddCommand, rulingWithdrawCommand, retagAddCommand, routeDecideCommand, pauseCommand } from './gate-relay-cli.js';
 import { handlerRetagsOf } from './handler-retags.js';
-import { makeStageCache, writeSideStage, foldSupersededInto, endpointField } from './stage-cache.js';
+import { makeStageCache, writeSideStage, foldSupersededInto, endpointField, isReviewFormatRecord, reviewCompatibilityProblem } from './stage-cache.js';
 import { foldUnreplayedInto } from './unreplayed.js';
 import { moneySectionOf } from './board-money.js';
-import { supersededSpendOf, supersededStagesOf, recordLostCharge, recordCall } from './superseded.js';
-import { idSlipRepairNeedsBody, repairNeedsBody, setAsideOriginal, tableRepairNeedsBody } from './near-json.js';
+import { supersededSpendOf, supersededStagesOf, recordLostCharge, recordCall, costFolderProblem } from './superseded.js';
+import { idSlipRepairNeedsBody, repairNeedsBody, setAsideOriginal, tableOptions, tableRepairNeedsBody } from './near-json.js';
 import { taskHashOf, checkFrozenScope, contextHashOf, checkFrozenContext } from './scope-freeze.js';
 import { lockBlock, checkLock, checksOf } from './criteria-lock.js';
-import { runSpentUsd } from './spend.js';
+import { costOfRun, runSpentUsd } from './spend.js';
 import { withdrawalLedger } from './withdrawal-ledger.js';
 import { schemaVersionWarning } from './schema-version.js';
 import { forecastCost } from './cost-forecast.js';
 import { dryRunReport } from './dry-run.js';
+import { planningForecast, planningForecastLine } from './planning-forecast.js';
 import { callCeilingOf } from './call-ceiling.js';
 // A static import, not a dynamic one - see the comment on runMcpServer in mcp/server.js for why.
 // mcp/server.js's own self-invocation guard means this import alone never starts a server; only
 // the explicit call below, inside the --mcp branch, does.
 import { runMcpServer } from './mcp/server.js';
-import { renderBoardHtml } from './board-export.js';
+import { renderBoardHtml, renderOwnerBoard } from './board-export.js';
 import { buildTranscript, renderTranscriptText } from './replay.js';
 import { lintChain } from './chain-lint.js';
 import { judgePersonaWarnings } from './judge-persona.js';
@@ -189,7 +210,7 @@ import { stripDeclined } from './draft-disputes.js';
 import { SCOPE_LEDGER_FILE } from './scope-ledger.js';
 import { piiModeSetting } from './pii-mode.js';
 import { unpricedSeats } from './unpriced.js';
-import { openReservations, unsettledReservations, unsettledUsd } from './spend-reservations.js';
+import { RESERVATIONS_FILE, openReservations, unsettledReservations, unsettledUsd } from './spend-reservations.js';
 import { capSpentOf } from './spend.js';   // DUALCAP 4c1/4c2: what a run folder recorded through ONE cap (one copy, shared with run-budget.js)
 import { checkContract } from './contract-record.js';
 import { builderSection, builderTaskBlock, checkFailuresOf } from './handoff-contract-text.js';
@@ -199,10 +220,10 @@ import { withNoTestsLine } from './verify-first.js';
 import { noFencedTestFile } from './fence-tests.js';
 import { criterionIds } from './criteria-ledger.js';
 import { bodyOfDelivered, splitContractOf } from './tree-split.js';
-import { trustedRunDir, readRunJson, readRunFile, readRecordedTask } from './run-files.js';
+import { firstSubmissionProblem, trustedRunDir, readRunJson, readRunFile, readRecordedTask } from './run-files.js';
 import { roundLimitsOf, limitReachable, isOverseerChain, setRounds, roundsSetting, stopSentence, stopIdOf, defaultAdd, roundChoiceEntry, stopOffersContinue, roundStopsInWords, roundStopPhraseOf, CONTINUE_WORDS } from './overseer-rounds.js';
 import { cliChoiceFields, entryFieldsOf } from './stop-decision.js';
-import { stopDecisionAnswerOf, closeStopAnswer, budgetStopWithSha, limitApprovedAfterGate, gateQuoteNamesHash, relayedSecretAnswerOf } from './stop-gate.js';
+import { stopDecisionAnswerOf, closeStopAnswer, budgetStopWithSha, limitApprovedAfterGate, gateQuoteNamesHash, relayedSecretAnswerOf, savedSecretChoicesMatch } from './stop-gate.js';
 import { escalationCauseWords, escalationTriggersOf } from './escalation.js';
 import { chainNameRefusal, DEFAULT_CHAIN, QUICK_START_CHAIN, defaultChainNotice, PROMOTED_CHAINS, outdatedChainHint } from './chain-name.js';
 import { terminalSafe, escapeTerminalUnsafe } from './terminal-safe.js';
@@ -231,12 +252,7 @@ import { capUsdNumber } from './cap-input.js';
 // One lint gate for every path that calls runChain() on a chain file: the normal run and resume
 // (above), --rematch and --replay (bug audit 2026-09-27 M2: both skipped it, so an edited chain
 // could send a key to a foreign host on a rematch). Exit 1, the same messages everywhere.
-// 0.8.4 (C&C ruling on FINDING 2): the plan the verify-first gap check reads is the model-written BODY of the delivered file, never the harness notes above it (a dissent block quotes judge text, which can carry a marker the plan lacks).
-// The body is found by the reader the tree already uses (src/tree-split.js bodyOfDelivered: the suffix whose sha256 is delivered_text.body_sha256). A text that cannot be separated that way (no record, or a record that does not match the file) gives
-// undefined, so the check is off for it: a limit, never a guess about where the notes end.
-function gapPlanOf(text, delivered) {
-  try { return bodyOfDelivered(text, delivered).body; } catch { return undefined; }
-}
+
 function exitOnLint(cfg, cfgPath) {
   const lintLines = chainLintLines(cfg, cfgPath);   // src/run-preflight.js (`council tree start` asks the same question before it writes a tree's record)
   if (lintLines) {
@@ -272,6 +288,19 @@ function writeFileAtomic(path, data) {
 // In a cloned checkout the two are the same directory, so nothing changes.
 const pkg = resolve(here, '..');
 const work = process.cwd();
+const assignedStage = currentStageSession();
+if (assignedStage) {
+  const args = process.argv.slice(2);
+  if (assignedStage.channel === 'file') {
+    try { console.log(JSON.stringify(assignedStage.resume(args))); }
+    catch { console.error('Unsupported run revision'); process.exit(2); }
+    process.exit(0);
+  }
+  if (args.length !== 1 || args[0] !== '--mcp') {
+    console.error('Unsupported run revision');
+    process.exit(2);
+  }
+}
 
 // Minimal .env loader. No dependency for four lines of parsing. The user's
 // own directory wins; the package copy is the fallback that makes a cloned
@@ -280,7 +309,7 @@ const work = process.cwd();
 // run-wide figure was set (the environment, where the Desktop plugin's max_usd setting also lands, or the project .env), as readUsdCeiling does for COUNCIL_MAX_USD_LIMIT.
 const PER_RUN_AS_GIVEN = process.env.MAX_USD_PER_RUN;
 const envPath = envFilePathFor(work, pkg);
-if (existsSync(envPath)) {
+if (!assignedStage && existsSync(envPath)) {
   applyEnvFile(readFileSync(envPath, 'utf8'), process.env, {
     onIgnored: name => console.error(`.env: ${name} is not read from a project .env file (it changes how the process runs, or is the operator's own setting); set it in the real environment instead.`),
     // 13 Oct 2026 (audit item 11, S02-2): a repeated spend setting stops every command, `--version` included (the first value would win silently).
@@ -412,6 +441,64 @@ const sideDryRun = argv.includes('--dry-run');
 // before anything is read; the stray-word refusal below stays the last one.
 // D1: set by recordCallOrCharge (below) when a paid call's cost could not be recorded; declared up here with the other state the subcommand blocks use, because those blocks run before the later top-level declarations are evaluated.
 let recordFailedWho = null;   // set once by recordCallOrCharge; the exit handler it installs says the reply was written only when the command is about to exit 0
+// A-DRAFT. An existing run may have its archive on another filesystem.
+function earlierPaymentIssue(prior) {
+  if (prior.uncertain) {
+    return 'An older receipt could represent a separate payment. Keep all files and reconcile it with the original call record or restore a verified backup before spending again.';
+  }
+  // A-DRAFT
+  if (prior.unknownFigures) return 'Earlier costs could not be read completely. Keep the run intact. Check the spend report and restore the missing records from a verified backup before spending again.';
+}
+
+function checkRecording(dir, stage = false, seat = null) {
+  const problem = checkPublication(dir) || costFolderProblem(dir, { probe: true, stage });
+  if (problem) { console.error(problem); process.exit(2); }
+  if (seat) postRunPayments(dir, seat);
+}
+
+function postRunPayments(dir, seat) {
+  const prior = costOfRun(dir);
+  const price = priceOf(seat.provider, seat.model);
+  const problem = (price?.in > 0 || price?.out > 0) && earlierPaymentIssue(prior);
+  if (problem) { console.error(problem); process.exit(2); }
+  return prior;
+}
+
+// Derive the hold and the amount from the very same reads under the
+// run lock. Recheck post-run work after the gate as well as before it.
+function armEarlierPayments(dir, { seat, mirror } = {}) {
+  const prior = seat ? postRunPayments(dir, seat) : costOfRun(dir, { active: true });
+  // A new sitting normally clears the stop. Do not lose the only
+  // remaining evidence of a past payment, even on a side command.
+  if (!seat && (prior.stopConflict || (prior.stopped && prior.unknownFiles.includes(RESERVATIONS_FILE)))) {
+    console.error(earlierPaymentIssue(prior));
+    // Keep the budget exit when the recorded stage also exceeds the
+    // selected ceiling. Raising it does not repair the missing evidence.
+    const stop = prior.stopped;
+    const projected = stop?.gateStageUsd ?? stop?.projectedStageUsd;
+    const state = budgetState();
+    const bucket = stop?.capName ? state.caps?.[stop.capName] : state;
+    const spent = stop?.capName ? stop.capSpentUsd : prior.usd;
+    const limited = Number.isFinite(stop?.spentUsd) && Number.isFinite(spent) && spent >= 0
+      && Number.isFinite(projected) && projected >= 0
+      && wouldBreach({ spent, projected, cap: bucket?.cap }).breach;
+    process.exit(limited ? 4 : 2);
+  }
+  const sink = openReservations(dir, { mirror, usageById: true, afterReport: !!seat && prior.reported });
+  if (seat) countEarlierSpend(prior.usd);
+  else restoreEarlierSpend(prior.records, prior.pending);
+
+  // The separate worst-case fallback for a call already made must
+  // remain available. Refuse only before another priced request.
+  const problem = earlierPaymentIssue(prior);
+  setReservationSink({ ...sink, reserve(call) {
+    const blocked = problem || costFolderProblem(dir);
+    if (blocked) throw new Error(blocked);
+    return sink.reserve(call);
+  } });
+  return prior;
+}
+
 function refuseSideJson(who) {
   if (sideDryRun && argv.includes('--json')) { console.error(`${who}: --json cannot be used with --dry-run here: the dry run prints text, so the option would be ignored. Nothing was run and nothing was spent.`); process.exit(2); }
 }
@@ -455,9 +542,22 @@ function flag(name, fallback) {
 }
 // 0.8.4 the Claude route: every site that turns a chain file into the roster a run uses goes through here (src/resolve-run.js). `meta` is the run's run.json for a site that reads an EXISTING run (the route it began with is checked, never obeyed from the file);
 // a stop (a value that is not a route, `session`, a malformed key, a route that changed under a run) prints its sentence and exits 2 before anything is sent. `who` prefixes the sentence for a verb that is not the main run. Returns resolveRun's answer.
-/** 0.8.4 the persona form of a run that is rematched or replayed: the chain is read BY NAME there, not from run.json, so the form the run saved (`persona_form`, typed at its start) is applied to the chain as it is read, as the route and zero retention are kept from run.json. A run with none keeps the chain file's own form; nothing is ever refused here (nothing is typed). */
-const withSavedPersonaForm = (cfg, meta) => decidePersonaForm(cfg, { saved: meta?.persona_form, resumed: true }).config;
-function routeRun(cfg, { meta, who, dry = false } = {}) {
+function sideSettingsOrExit(file, meta, who, source) {
+  try {
+    const bytes = source ?? readFileSync(file, 'utf8');
+    const raw = JSON.parse(bytes);
+    exitOnLint(raw, file);
+    const settings = sideSettings(raw, meta);
+    if (settings.config !== raw) exitOnLint(settings.config, file);
+    return { ...settings, chainSha256: sha256Hex(bytes) };
+  } catch (error) {
+    console.error(`${who}: ${error.message}`);
+    process.exit(2);
+  }
+}
+function routeRun(cfg, { meta, dir, who, dry = false } = {}) {
+  const problem = savedRoutingProblem(meta, dir, cfg);
+  if (problem) { console.error(who ? `${who}: ${problem}` : problem); process.exit(2); }
   const f = flag('claude-route', undefined);
   const say = text => console.error(who ? `${who}: ${text}` : text);
   if (f === true) { say('--claude-route needs a value: auto, anthropic, openrouter or session. Nothing was started and nothing was spent.'); process.exit(2); }
@@ -495,6 +595,7 @@ setOutboundScan({ allow: allowSecretShapedFlag });
 // (doctor --run, export-board, replay) must degrade to a clean error
 // rather than an uncaught SyntaxError and a raw stack trace.
 function readReportOrExit(reportPath, cmdLabel) {
+  requireOrdinaryRun(dirname(reportPath));
   let text;
   try { text = readFileSync(reportPath, 'utf8'); } catch {
     console.error(`${cmdLabel}: no report.json in ${dirname(reportPath)}`);
@@ -807,14 +908,16 @@ if (argv[0] === 'init') {
   // E3b unit three: init's run folder records its reply identities like any run's (the same rule as a fresh run: the Reply identity sentence exists); its canned mock critic echoes the ids (src/providers.js).
   const initEnvelope = !!held('verdictEnvelopeSection');
   setEnvelopeStore(fileEnvelopeStore(initRunDir)); setEnvelopeInForce(initEnvelope);
+  const starterRequest = readFileSync(starterTaskPath, 'utf8');
   const initResult = await runChain({
-    request: readFileSync(starterTaskPath, 'utf8'),
+    request: starterRequest,
     config: cannedConfig,
     log: line => console.log(`  ${terminalSafe(line)}`),
   });
   writeFileSync(join(initRunDir, 'deliverable.md'), initResult.deliverable);
+  recordPlanChecks(initRunDir, { result: initResult, task: starterRequest, log: line => console.log(terminalSafe(line)) });
   writeAtomic(join(initRunDir, 'report.json'), JSON.stringify(reportJsonShape({
-    runId: initRunId, chain: cannedConfig.name, task: starterTaskPath, taskCwd: work, taskText: readFileSync(starterTaskPath, 'utf8'), startedAt: initStartedAt, result: initResult, config: cannedConfig, verdictEnvelope: initEnvelope,
+    runId: initRunId, chain: cannedConfig.name, task: starterTaskPath, taskCwd: work, taskText: starterRequest, startedAt: initStartedAt, result: initResult, config: cannedConfig, verdictEnvelope: initEnvelope,
   }), null, 2));
 
   console.log(`\nWrote ${initRunDir} - a real run folder (report.json, deliverable.md) from the canned demo task, $0, no network call.`);
@@ -836,6 +939,12 @@ if (argv[0] === 'export-board') {
   }
   const runDir = resolve(work, runArg);
   const reportPath = join(runDir, 'report.json');
+  if (hasRoute(runDir)) {
+    const view = ownerAt(runDir);
+    if (!view?.files['BOARD.md']) process.exit(2);
+    writeFileSync(resolve(work, outArg), renderOwnerBoard(view), { flag: 'wx', mode: 0o600 });
+    process.exit(0);
+  }
   const report = readReportOrExit(reportPath, 'export-board');
   const outPath = resolve(work, outArg);
   writeFileSync(outPath, renderBoardHtml(report));
@@ -855,6 +964,13 @@ if (argv[0] === 'replay') {
   }
   const runDir = resolve(work, runArg);
   const reportPath = join(runDir, 'report.json');
+  if (hasRoute(runDir)) {
+    const view = ownerAt(runDir);
+    if (!view) process.exit(2);
+    console.log(argv.includes('--json') ? escapeTerminalUnsafe(JSON.stringify(view.data, null, 2))
+      : terminalSafe(view.summary()));
+    process.exit(0);
+  }
   const report = readReportOrExit(reportPath, 'replay');
   const steps = buildTranscript(report);
   if (argv.includes('--json')) {
@@ -911,6 +1027,7 @@ if (argv[0] === 'contract' && argv[1] !== 'draft') {
   const trusted = trustedRunDir(dirname(abs), basename(abs));
   if (trusted.refusal) { console.error(`contract check: ${trusted.refusal}`); process.exit(2); }
   // 0.8.3 M2: the check itself is src/run-contract-check.js (the tree's ancestor check runs the same code); this command only reads --handoff and prints.
+  requireOrdinaryRun(trusted.dir);
   const checked = contractCheckOf(trusted.dir, { work, handoffCopy: () => {
     // --handoff: the builder's own copy of HANDOFF.md, read from wherever it is (this is the person's own command).
     const copyArg = flag('handoff', null);
@@ -952,6 +1069,15 @@ if (argv[0] === 'handoff' || (argv[0] === 'contract' && argv[1] === 'draft')) {
     process.exit(2);
   }
   const hRunDir = resolve(work, fromArg);
+  if (!draftMode && hasRoute(hRunDir)) {
+    const view = ownerAt(hRunDir);
+    if (view) {
+      const result = view.regenerate();
+      console.log(escapeTerminalUnsafe(JSON.stringify(result)));
+      process.exit(result.state === 'written' || result.gap === 'no_build' ? 0 : 2);
+    }
+  }
+  requireOrdinaryRun(hRunDir);
   const hMeta = existsSync(join(hRunDir, 'run.json')) ? (() => { try { return JSON.parse(readFileSync(join(hRunDir, 'run.json'), 'utf8')); } catch { return null; } })() : null;
   if (!hMeta) { console.error(`${who}: ${hRunDir} is not a run folder (no readable run.json)`); process.exit(2); }
   // 0.8.1 FX-14 (owner, 2026-10-02): an advice call has no plan to hand off. A handoff of its answer would be a paid call whose acceptance items came from advice, read as signed off (advice reports carry passed: true, which is not a
@@ -976,10 +1102,10 @@ if (argv[0] === 'handoff' || (argv[0] === 'contract' && argv[1] === 'draft')) {
   let hConfig;
   try { hConfig = JSON.parse(readFileSync(hConfigPath, 'utf8')); } catch { console.error(`\n${formatCouncilError('COUNCIL-E003', { path: hConfigPath })}`); process.exit(EXIT_FATAL); }
   exitOnLint(hConfig, hConfigPath);
-  try { hConfig = routeRun(hConfig, { meta: hMeta, who }).config; } catch { /* reported by the seat check below */ }      // 0.8.4: the roster the run used (its own route is checked, never obeyed from run.json)
+  try { hConfig = routeRun(hConfig, { dir: hRunDir, meta: hMeta, who }).config; } catch { /* reported by the seat check below */ }      // 0.8.4: the roster the run used (its own route is checked, never obeyed from run.json)
   const hSeat = hConfig.seats?.handoff || hConfig.seats?.builder;
   if (!hSeat) { console.error(`${who}: chain "${hChain}" has neither a handoff nor a builder seat`); process.exit(2); }
-  zeroRetentionRun({ seats: { handoff: hSeat } }, { meta: hMeta, who, dry: sideDryRun });      // 0.8.4 zero retention: the handoff sends ONE call, to this seat (not the chain's other seats): decided on it alone, armed before it is sent (a dry run is priced, not stopped)
+  const handoffZero = zeroRetentionRun({ seats: { handoff: hSeat } }, { meta: hMeta, who, dry: sideDryRun });      // 0.8.4 zero retention: the handoff sends ONE call, to this seat (not the chain's other seats): decided on it alone, armed before it is sent (a dry run is priced, not stopped)
   const hDraft = pickDraft(hRunDir);
   if (!hDraft) { console.error(`${who}: nothing to hand off - ${hRunDir} holds no draft (deliverable.md, or a final, revise-N, deep-dive-revise or build draft that can be read and is not empty)`); process.exit(2); }
   // what the pick passed over is said here AND in the HANDOFF.md banner (the durable record): a newer draft that could not be read or failed, or a fragment handed on because every draft failed
@@ -1011,7 +1137,7 @@ if (argv[0] === 'handoff' || (argv[0] === 'contract' && argv[1] === 'draft')) {
   if (sideDryRun) {
     sideGateOrExit(hConfig, everySeatOf(hConfig), hMeta.cwd || work);
     if (hSeat.provider === 'external' && !draftMode) { refuseStray(1); console.log(`${who}: the handoff seat of "${hChain}" is external (a session you run), so there is no call to price. A real run writes the prompt file and stops for your session (exit 3); this dry run wrote nothing.`); process.exit(0); }
-    priceSingleCallAndExit(who, hSeat, handoffCallPrompt(), draftMode ? 2 : 1);
+    priceSingleCallAndExit(who, hSeat, handoffCallPrompt(), draftMode ? 2 : 1, handoffZero);
   }
   // Audit A5-1 (0.8.1): one process per run folder, like --resume. A handoff used to ignore the lock, so it could run beside a resume and replace a finished run's
   // HANDOFF.md, and two handoffs could both write the same name. Taken before the model call and held to exit (released by the exit listener).
@@ -1060,7 +1186,6 @@ if (argv[0] === 'handoff' || (argv[0] === 'contract' && argv[1] === 'draft')) {
   sideGateOrExit(hConfig, everySeatOf(hConfig), hMeta.cwd || work);
   // The cap: the run's own, with what the folder has already cost counted toward it - a run stopped at a
   // $1 cap does not get a fresh $7. --max-usd N is a total for the run, as on --resume; `none` lifts it.
-  const hSpent = runSpentUsd(hRunDir);
   const hCapArg = flag('max-usd', null);
   let hCap;
   if (hCapArg === 'none' || hCapArg === 'off') hCap = null;
@@ -1071,6 +1196,7 @@ if (argv[0] === 'handoff' || (argv[0] === 'contract' && argv[1] === 'draft')) {
   else hCap = Number(process.env.MAX_USD_PER_RUN) > 0 ? Number(process.env.MAX_USD_PER_RUN) : DEFAULT_MAX_USD;
   // T5b: a PAID handoff / contract draft on a run that is not a tree member waits for a limit a person types (the gate page of 14 Oct 2026): the run's saved cap, MAX_USD_PER_RUN and the $12 default are not the limit, `--max-usd N` is only the suggestion on the
   // screen, and `none` is not offered. A member keeps its claim and its lifetime cap (above, unchanged); a free seat (mock, ollama, external) keeps the flag. The order stays lock -> prompt -> key scan -> policy gate -> unpriced refusal -> typed limit -> cap.
+  checkRecording(hRunDir, false, hSeat);
   const hGateConfig = { name: hChain, seats: { handoff: hSeat } };
   let hGateDir = null;
   if (!hMeta.tree && chainIsPaid(hGateConfig)) {
@@ -1100,8 +1226,7 @@ if (argv[0] === 'handoff' || (argv[0] === 'contract' && argv[1] === 'draft')) {
     }
   }
   setBudgetOrExit(hCap);
-  setReservationSink(openReservations(hRunDir, hMirror ? { mirror: hMirror } : {})); // 0.8.2 item 8b: this call's reservation is on disk before it is sent (src/spend-reservations.js)
-  countEarlierSpend(hSpent);
+  const { usd: hSpent } = armEarlierPayments(hRunDir, { seat: hSeat, mirror: hMirror });
   console.log(`${who}: ${hDraft.name} of ${hRunId} -> ${hSeat.provider}/${hSeat.model}${hState.signedOff ? '' : ` (the run ${hState.reason}${draftMode ? '' : ': the file will say the plan was not signed off'})`}; cap ${hCap === null ? 'none' : formatUsd(hCap)}, ${formatUsd(hSpent)} already spent`);
   // FX-1: a call that fails after it was sent (it may be billed) is charged on disk, as in a run.
   setChargeHook(c => recordLostCharge(hRunDir, c.label, c));
@@ -1146,7 +1271,14 @@ if (argv[0] === 'handoff' || (argv[0] === 'contract' && argv[1] === 'draft')) {
   // 0.8.4 slot H2-n (D17 entry 5): the seat's text gets the no-test-file line at the same place the run's own handoff does (src/chain.js, right after the seat's text settles), before the builder tasks and the lint read it; the reply file above stays the seat's own words.
   const hSeatRaw = withNoTestsLine(String(hRes.text), noFencedTestFile(hRequest));
   // 0.8.4 slot H2-h (D17 T1.3): `plan` is the plan the handoff seat answered, WITHOUT the harness notes above it: for deliverable.md the body the run's own record finds (gapPlanOf; a file the record cannot separate gives no plan, so no gap check: a named limit); a stage draft (final.md, revise-N.md, build.md) has no notes above it, so it is the text the seat was shown (hDraft.text).
-  const hPlan = hDraft.name === 'deliverable.md' ? gapPlanOf(hDraft.text, readRunJson(hRunDir, 'report.json')?.delivered_text) : hDraft.text;
+  const hDelivery = readRunJson(hRunDir, 'report.json');
+  const hPlan = hDraft.name === 'deliverable.md' ? gapPlanOf(hDraft.text, hDelivery?.delivered_text) : hDraft.text;
+  // A handoff may start with a partial draft. Leave the original reports as they were.
+  if (typeof hPlan === 'string') recordPlanChecks(hRunDir, {
+    plan: hPlan, task: hRequest, withExcerpts: true,
+    disputePassRan: (hDelivery ?? readRunJson(hRunDir, 'report-partial.json'))?.dispute?.ran,
+    log: line => console.log(terminalSafe(line)),
+  });
   let hFailures, hGaps = [], hMilestonesOn = false; try { const hCfgRead = JSON.parse(readFileSync(hConfigPath, 'utf8')); registerSeatKeys(hCfgRead); hFailures = checkFailuresOf(hCfgRead); hMilestonesOn = hCfgRead.handoff_contract?.milestones === true; if (hMilestonesOn) hGaps = lintMilestones({ text: hSeatRaw, criteriaIds: criterionIds(hCriteria), planText: (() => { try { return readFileSync(join(hRunDir, 'deliverable.md'), 'utf8'); } catch { return null; } })(), plan: hPlan }).findings; } catch { hFailures = undefined; /* the chain file was already read and linted above; if it cannot be read again the section is written with the default threshold and no milestone gaps, never a failed handoff */ }
   // Audit fix 73-handoff 1: the milestone gaps are written where the run path writes them (WARNINGS.md) and said on the console, whether or not the run has a thin contract to carry them into the file
   // (a cap-stopped run has no report.json; a 0.8.1 run has no thin_contract: builderSection returns '' for both).
@@ -1156,10 +1288,10 @@ if (argv[0] === 'handoff' || (argv[0] === 'contract' && argv[1] === 'draft')) {
     console.log(`${who}: handoff milestones: ${hGaps.length} gap(s) (${[...new Set(hGaps.map(f => f.kind))].join(', ')}); see ${join(hRunDir, 'WARNINGS.md')}`);
   }
   const hBuilder = builderSection({ thin: readRunJson(hRunDir, 'report.json')?.thin_contract, runId: hRunId, failures: hFailures, hasChecks: Array.isArray(hChecks) && hChecks.some(Boolean), gaps: hGaps, builderKind: builderKindOf(hConfig) });   // 0.8.4 slot H2-q (D22): the chain's builder_kind reaches the harness half, as the seat half already does through handoffPrompt(hConfig)
-  const hEarlyTasks = earlyTasksFromReport(readRunJson(hRunDir, 'report.json'));   // ROADMAP 83: an early finish keeps its builder tasks when the handoff is rebuilt
-  const hText = hEarlyTasks ? withBuilderTasks(hSeatRaw, hEarlyTasks) : hSeatRaw;
+  const hReview = hDelivery ?? readRunJson(hRunDir, 'report-partial.json');
+  const hText = withSavedReview(hSeatRaw, hReview, { tasks: earlyTasksFromReport(hReview), partial: !hDelivery });
   // 0.8.4 T2.5 (D29): the same Status rule as the run's own HANDOFF.md; a run that did not agree (a degraded sign-off is agreed) cannot say ready_for_build or partial here either
-  const hReportNow = readRunJson(hRunDir, 'report.json');
+  const hReportNow = hDelivery;
   const hAcceptance = hReportNow?.acceptance && typeof hReportNow.acceptance === 'object' ? hReportNow.acceptance : null;   // an acceptance recorded for this run (src/acceptance.js): the clamp is lifted and the line goes under the banner
   const hSeatText = hMilestonesOn ? clampStatus(hText, statusAllowedOf(hReportNow?.ending_word, { agreed: hState.signedOff === true || hState.degraded === true, accepted: hAcceptance !== null })).text : hText;
   const body0 = partialBanner({ state: hState, draftName: hDraft.name, runId: hRunId, pick: hDraft }) + hSeatText.replace(/\s+$/, '') + '\n' + (hBuilder ? `\n${hBuilder}` : '') + lockBlock(hCriteria, { runId: hRunId, checks: hChecks });
@@ -1425,6 +1557,16 @@ if (argv[0] === 'digest') {
     if (providerArg === true || modelArg === null || modelArg === true) { console.error('digest: --provider needs --model (the model to call). Nothing was sent.'); process.exit(2); }
     // CR-6A-003: an external seat answers by hand and this one call cannot pause for it (the pause is control flow the digest lets through), so it used to end in a stack trace after the run folder was read. Refused here, before anything is sent or written.
     if (providerArg === 'external') { console.error('digest: --provider external is not available: an external seat is answered by hand and a digest call cannot pause for it. Name a provider that answers by itself with --provider and --model, or leave --provider out to get the free template. Nothing was sent.'); process.exit(2); }
+    if (!sideDryRun) {
+      // Counting and allocating a reservation id must see the same sitting.
+      try {
+        acquireRunLock(runDir);
+        report = readCompletedRun(runDir);
+      } catch (err) {
+        console.error('digest: ' + err.message);
+        process.exit(err instanceof RunLockedError ? EXIT_RUN_LOCKED : 2);
+      }
+    }
     // T5b: a digest on a PAID seat waits for a limit a person types (the call is the first and only one, so its screen is built where its prompt is known, inside digestCall below); `--max-usd N` is then only the suggestion and `none` is not offered.
     // A digest on a free seat needs no flag any more (nothing to cap); a number given for it still caps it.
     const capArg = flag('max-usd', null);
@@ -1456,14 +1598,15 @@ if (argv[0] === 'digest') {
     // a stand-in chain for the one digest call: the seat sits in a slot the chain code knows (`digest` is not one: before T5b the unpriced pre-flight below saw no seat at all and only invoke()'s backstop refused)
     const digestStandIn = { name: 'digest', seats: { handoff: seat } };
     const digestPaid = chainIsPaid(digestStandIn);
-    zeroRetentionRun(digestStandIn, { meta: readRunJson(runDir, 'run.json') ?? undefined, who: 'digest', dry: sideDryRun });      // 0.8.4 zero retention: the digest's one call, decided on its seat alone and armed before it is sent
+    const digestMeta = readRunJson(runDir, 'run.json') ?? undefined;
+    const problem = savedRoutingProblem(digestMeta, runDir, digestStandIn);
+    if (problem) { console.error(`digest: ${problem}`); process.exit(2); }
+    const digestZero = zeroRetentionRun(digestStandIn, { meta: digestMeta, who: 'digest', dry: sideDryRun });      // 0.8.4 zero retention: the digest's one call, decided on its seat alone and armed before it is sent
     let digestGateDir = null;
     // what a digest call must have in place before it is sent: the earlier spend of the folder counted, the reservation sink, the lost-charge hook (unchanged from before T5b; for a paid seat it runs after the limit is typed)
     const armDigestBudget = cap => {
-      const spent = runSpentUsd(runDir);
       setBudgetOrExit(cap);
-      setReservationSink(openReservations(runDir));
-      countEarlierSpend(spent);
+      armEarlierPayments(runDir, { seat });
       setChargeHook(c => recordLostCharge(runDir, c.label, c));
     };
     if (!sideDryRun) {
@@ -1472,12 +1615,13 @@ if (argv[0] === 'digest') {
       refuseUnpricedOrExit(digestStandIn, digestCap, { paidStart: digestPaid, roleLabel: 'digest' });   // before the `none` refusal: an unpriced seat is exit 5 whatever the flag said
       if (digestPaid && (capArg === 'none' || capArg === 'off')) { console.error('--max-usd none is not offered: a limit is a number a person types. Nothing was started.'); process.exit(2); }
       if (digestPaid) usdLimitOrExit();   // T9: an unreadable limit is refused here, before digestCall makes the gate folder
+      checkRecording(runDir, false, seat);
       if (!digestPaid) armDigestBudget(digestCap);
     }
     // T5b: the policy's spend limit (max_usd_per_run) is judged on the digest CALL's own figure, the one `digest --dry-run` prints (projectStage), in BOTH branches of the gate above: with a readable chain that gate priced the run's whole chain again and never the digest, and with the one-seat
     // stand-in (the chain could not be read) its unknown slot priced $0. Same policy, same refusal text and exit (12); it runs where the prompt is known, before the typed limit, any request or reservation.
     const digestPolicyCallCheck = (system, user) => sideGateOrExit(...digestPolicy.slice(0, 4), projectStage(seat, { system, user }));
-    if (sideDryRun) digestCall = async (_provider, { system, messages }) => { digestPolicyCallCheck(system, messages[0].content); return priceSingleCallAndExit('digest', seat, { system, user: messages[0].content }, 1); };
+    if (sideDryRun) digestCall = async (_provider, { system, messages }) => { digestPolicyCallCheck(system, messages[0].content); return priceSingleCallAndExit('digest', seat, { system, user: messages[0].content }, 1, digestZero); };
     else digestCall = async (_provider, { system, messages }) => {
       digestPolicyCallCheck(system, messages[0].content);
       if (digestPaid) {
@@ -1570,23 +1714,34 @@ else {
 // attached to the error into report-partial.json, as for a normal run.
 // T2-1 + J1-08-1 (13 Oct 2026): a side run (--rematch, --replay) writes each stage as it completes, takes the run lock, and RESUMES through the stage cache. Called once, after every refusal and before the first stage:
 // makes the folder, takes the lock (a live process on the same folder is refused, and `isRunAlive` now reads the folder as running, not "stopped, resumable"), clears an earlier sitting's stop markers (they describe the run as
-// it stood at that stop), counts what earlier sittings already spent (superseded/ and unsettled reservations: a resume cannot lap the cap, as on --resume), arms the cache and the reservation sink, and says what a resume
+// it stood at that stop), counts what earlier sittings already spent (including stages this sitting may never reach: a resume cannot lap the cap, as on --resume), arms the cache and the reservation sink, and says what a resume
 // keeps and what is left. Returns the stage writer. Rule 8b stands: a folder with nothing or only reservations is simply reused; one with stage files is resumed; report.json means finished (refused by the caller).
-function armSideRun(what, dir, config, fingerprint) {
+function beginSideRun(what, dir, fingerprint) {
   mkdirSync(dir, { recursive: true });
-  try { acquireRunLock(dir); } catch (err) {
+  let lease;
+  try { lease = acquireRunLock(dir); } catch (err) {
     if (err instanceof RunLockedError) { console.error(`${what}: ${err.message} Nothing was run.`); process.exit(2); }
     throw err;
   }
+  // A replay's first question may be on disk without a finished stage,
+  // run.json or envelope. Even the spending gate must wait for this check.
+  const reviewStarted = existsSync(join(dir, 'run.json')) || existsSync(join(dir, 'verdict-envelope.json'))
+    || readdirSync(dir).some(f => /\.(?:prompt|usage|repair)\.json$/.test(f));
+  const issue = reviewCompatibilityProblem(dir, reviewStarted, fingerprint);
+  if (issue) { console.error(what + ' ' + issue); process.exit(2); }
+  checkRecording(dir, true);
+  return { what, dir, fingerprint, lease, reviewStarted };
+}
+
+function armSideRun({ what, dir, fingerprint, lease, reviewStarted }, config) {
+  recoverStageMove(dir, lease, fingerprint);
+  armEarlierPayments(dir);
   for (const f of ['STOPPED-budget.json', 'STOPPED-budget.md', PARTIAL_REPORT_FILE, PARTIAL_BOARD_FILE, PARTIAL_DELIVERABLE_FILE]) { if (existsSync(join(dir, f))) rmSync(join(dir, f)); }
   const unfinished = unfinishedSideSummary(dir, config);
-  countEarlierSpend(supersededSpendOf(dir));
-  countEarlierSpend(unsettledReservations(dir).reduce((n, r) => n + r.usd, 0));
-  countEarlierSpend(settledWithoutFileOf(dir).reduce((n, r) => n + r.usd, 0));   // 0.8.4 item 9a: a call an earlier sitting settled whose usage file was never written is paid for and in no file; the main resume seeds it too (above, "settledWithoutFileOf"), so a rematch and a replay hold the same limit
-  setReservationSink(openReservations(dir));
   setChargeHook(c => recordLostCharge(dir, c.label, c));   // CR-1D-001: a call that fails after it was sent (billed, unreadable) or a discarded thinking attempt leaves its charge in THIS folder, as on a run and on --resume: the next sitting and --spend count it
   const unverified = [];
-  setCache(makeStageCache({ dir, fingerprint, unverified }));
+  setCache(makeStageCache({ dir, lease, fingerprint, unverified,
+    reviewStarted: reviewStarted || !!unfinished }));
   const envelope = sideEnvelopeFlag(dir, !!unfinished, !!held('verdictEnvelopeSection')); // E3b unit three: src/verdict-envelope.js
   setEnvelopeStore(fileEnvelopeStore(dir)); // E3b unit three: the reply-identity records of a side run live in ITS folder, beside its stage files
   setEnvelopeInForce(envelope);
@@ -1602,6 +1757,15 @@ function spentWords(err, state) {
   return assumed > 0 ? `${formatUsd(stoppedSpentUsd(err, state))} recorded, ${formatUsd(assumed)} assumed at worst case for replayed stages with no figure (${formatUsd(stoppedCountedUsd(err, state))} counted)` : formatUsd(stoppedSpentUsd(err, state));
 }
 function stoppedCountedUsd(err, state) { return (err.spent || 0); }   // what the cap COUNTED at the stop (recorded + the worst case assumed for replayed stages): the raise floor, the same figure STOPPED-budget.json holds as spentUsd + assumedAtWorstCase.usd
+
+function stoppedRetryFields(err, note) {
+  if (!err.priorAttemptCounted) return { note };
+  return { priorAttemptCounted: true, note: 'An earlier attempt at this stage counted toward the limit. The next request was not sent.' };
+}
+
+function countedRetryText(err) {
+  return `An earlier attempt at stage \`${err.label}\` (${err.seat}) counted toward the limit. The next request was not sent.`;
+}
 
 // The "Continue it" command of a budget stop. A PAID chain's limit is a number a person types, so resuming asks for a new TOTAL above what the cap counted (T4b2); a FREE chain has no typed limit and still resumes with --max-usd.
 function budgetStopContinue(err, state, runId, config) {
@@ -1682,8 +1846,8 @@ function sidePlacementRefusal(flagName, what, originalDir) {
   }
   return `${flagName}: ${originalDir} is not in a project's runs/ folder, ${cause} any project's spending limits. Move the folder into the runs/ folder of the project it belongs to, then run council ${flagName} runs/${id} from that project. Nothing was run and nothing was spent.`;
 }
-function sideGateOrExit(config, allSeats, policyCwd = work, neighbour = null, callFigureUsd = null) {
-  const refused = sideCommandGate({ config, allSeats, work, policyCwd, callFigureUsd });
+function sideGateOrExit(config, allSeats, policyCwd = work, neighbour = null, callFigureUsd = null, typedReads = null) {
+  const refused = sideCommandGate({ config, allSeats, work, policyCwd, callFigureUsd, typedReads });
   if (!refused) return;
   console.error(refused.text);
   if (neighbour && !refused.parseError) console.error(neighbour);
@@ -1696,7 +1860,7 @@ function sideGateOrExit(config, allSeats, policyCwd = work, neighbour = null, ca
 // Unit 4b2: `capName` asks the limit of ONE per-provider cap (src/caps.js "THE ARMING"): its ceiling is that cap's own COUNCIL_MAX_USD_LIMIT_<ID>, never COUNCIL_MAX_USD_LIMIT; no
 // run-wide figure is suggested; the screen names the cap. `onPending` (with capName) collects a wait instead of exiting, so every cap's gate is asked before the ONE exit 21.
 var mainRerun = null;   // what the amend screen needs of the main run ({ fingerprint, ladderAdopted }), copied here where `cacheFingerprint` is made (below). The box showed `ReferenceError: cacheFingerprint is not defined` from the screen's reader (the name is not visible from this function, and rerunOf swallowed the error, so the finished-steps sentence was never printed); `var` so a gate that runs before this line (a side command's, the post-run limit gate near the top of the file) finds it undefined instead of throwing, because this statement has not run yet; rerunOf treats undefined and null alike
-async function capGateOrExit({ runDir, runId, resume, config, fromRun, subject, scopeBaseOf, beforeAuthorize = null, beforePendingExit = null, sideVerb = null, sideLabel = sideVerb, again = null, floorDir = runDir, oneCall = null, flagUsd, capName = null, onPending = null, routeLine = null, typedReads = null }) {
+async function capGateOrExit({ runDir, runId, resume, config, fromRun, subject, scopeBaseOf, beforeAuthorize = null, beforePendingExit = null, sideVerb = null, sideLabel = sideVerb, again = null, floorDir = runDir, oneCall = null, flagUsd, capName = null, onPending = null, routeLine = null, typedReads = null, selectedLadder, finishNote = null }) {
   const ceilings = [];
   if (capName) {
     const own = readCapCeiling(capName);
@@ -1707,7 +1871,9 @@ async function capGateOrExit({ runDir, runId, resume, config, fromRun, subject, 
     if (limitUsd !== null) ceilings.push({ usd: limitUsd, source: 'COUNCIL_MAX_USD_LIMIT' });
   }
   const suggested = capName ? null : argv.includes('--max-usd') ? { usd: flagUsd !== undefined ? flagUsd : maxUsd, source: '--max-usd' } : Number(process.env.MAX_USD_PER_RUN) > 0 ? { usd: Number(process.env.MAX_USD_PER_RUN), source: 'MAX_USD_PER_RUN' } : null;
+  const settings = oneCall ? null : settingsForScope(config, typedReads, selectedLadder);
   const scope = buildStartScope({
+    settingsSha256: settings ? sha256Hex(JSON.stringify(settings)) : null,
     ...scopeBaseOf(),
     seats: everySeatSlotsOf(config).map(({ role, seat }) => ({ role, provider: seat.provider, model: typeof seat.model === 'string' ? seat.model : null })),   // CR-5B-004: a seat with no model is null in the scope
     // the rows of THIS chain's seats that rest on pricing.user.json (project-writable: a changed row is a changed screen); shipped rows are not in the digest (package-versioned)
@@ -1736,7 +1902,7 @@ async function capGateOrExit({ runDir, runId, resume, config, fromRun, subject, 
       // 0.8.4 unit 6 (D11; H-U6-a): the floor is the LARGER of the stop file's figure and what the folder holds through the cap. The stop file is the stopping sitting's in-process total, which never saw a paid file of a label it did not ask (plan A case (iv)); the folder does.
       const counted = Math.max(st ? st.capSpentUsd + (st.capAssumedUsd || 0) : 0, capSpentOf(runDir, capName));
       return {
-        spentUsd: counted, floorUsd: counted, unsettledUsd: unsettledCap, capName,
+        spentUsd: counted, floorUsd: counted, unsettledUsd: unsettledCap, capName, finishNote,
         stopped: st ? { capName, capUsd: st.capUsd } : null, projectedStageUsd: st?.projectedStageUsd,
         suggestedUsd: st ? resumeCeilingUsd({ cap: st.capUsd, spent: counted, projected: st.projectedStageUsd, gate: st.gateStageUsd }) : null,
       };
@@ -1752,7 +1918,7 @@ async function capGateOrExit({ runDir, runId, resume, config, fromRun, subject, 
       spentUsd: counted, floorUsd: counted, unsettledUsd: unsettledReservations(floorDir).reduce((n, r) => n + r.usd, 0), estimatedUsd: countedSummaryOf(floorDir)?.estimatedUsd ?? 0,   // 0.8.4 unit 6: the part of the counted figure that is an estimate (shown only when non-zero)
       stopped: stopped ? { capUsd: stopped.capUsd } : null, projectedStageUsd: stopped?.projectedStageUsd,
       suggestedUsd: stopped ? resumeCeilingUsd({ cap: stopped.capUsd, spent: counted, projected: stopped.projectedStageUsd, gate: stopped.gateStageUsd }) : null,
-      finishNote: (() => { try { return budgetFinishArmed ? spendFinishNote(budgetFinishArmed.label) : (budgetFinishContinued || budgetContinue) ? spendFinishContinuedNote : budgetFinishWithdrawn ? spendFinishWithdrawnNote : budgetFinishUnrecorded ? spendFinishUnrecordedNote(budgetFinishUnrecorded) : null; } catch (e) { if (e instanceof ReferenceError) return null; throw e; } })(),   // a side command asks its limit before the module's resume variables exist (the same guard as rerunOf)   // 0.8.4 (unit-end item i): what the person's recorded --finish does to this raise, said on the screen they read before they type the figure
+      finishNote,
     };
   };
   const rerunOf = () => { if (!mainRerun) return null; const r = staleFinishedStages(runDir, mainRerun.fingerprint, { capName }); return { ...r, ...(capName ? { limit: capName } : {}), ladder: mainRerun.ladderAdopted }; };   // 10 Nov 2026: the old `try { ... cacheFingerprint ... } catch (e) { if (e instanceof ReferenceError) return null; }` read a name this function cannot see, so the finished-steps sentence of a resume after a change was never printed; now the main run's fingerprint and ladder flag are copied to a module variable where they are made, ONLY a gate that runs before the main run's fingerprint exists (a side command's, the post-run limit gate) returns null, and any other error surfaces. What the change does to the finished steps (src/stale-stages.js), for the amend screen; under per-provider caps the paid count and the cost are those of the steps billed through this screen's limit; a side command's gate runs before the main run's fingerprint exists: then the screen says nothing of it
@@ -1822,9 +1988,9 @@ function refuseNoneOnPaidStart(config) {
   // the sentence names the source the person used: the flag they typed, or the MAX_USD_PER_RUN (environment or .env) they set (the same discriminator as the `0 is refused` line)
   if (maxUsd === null && chainIsPaid(config)) { console.error(`${flag('max-usd', null) === null ? 'MAX_USD_PER_RUN=none' : '--max-usd none'} is not offered: a limit is a number a person types. Nothing was started.`); process.exit(2); }
 }
-async function sideLimitOrExit({ verb, dir, runId, config, subject, again, scopeBaseOf }) {
+async function sideLimitOrExit({ verb, dir, runId, config, subject, again, scopeBaseOf, typedReads = null }) {
   mkdirSync(dir, { recursive: true });
-  return capGateOrExit({ runDir: dir, runId, resume: false, config, fromRun: false, subject, scopeBaseOf, sideVerb: verb, again });
+  return capGateOrExit({ runDir: dir, runId, resume: false, config, fromRun: false, subject, scopeBaseOf, sideVerb: verb, again, typedReads });
 }
 // T5b: the typed limit of a PAID post-run call on a finished run (handoff, contract draft, digest). Its gate lives in `<original run folder>/side/<verb>-<h8>/`; <h8> is the first 8 hex of the SHA-256 of the plain identity (verb, chain, provider/model: a model id holds a `/`,
 // which a logical run id does not allow). The logical run id is `<original run id>:<verb>-<h8>`; the spend, the floor and the usage lines are the ORIGINAL folder's, the gate folder holds only the gate ledger, the screens, cap-scope-<n>.json and the stop file.
@@ -1876,27 +2042,29 @@ function printChainRows(config, { fromRun = false, typedReads = null } = {}) {
   return rows;
 }
 // A side folder that was started and did not finish: how many stages are on disk and what they cost. The resume notice (armSideRun) and the dry run read the same figures.
-function unfinishedSideSummary(dir, config) {
+function unfinishedSideSummary(dir, config, typedReads) {
   if (!existsSync(dir)) return null;
   const kept = readdirSync(dir).filter(f => f.endsWith('.usage.json') && existsSync(join(dir, f.replace(/\.usage\.json$/, '.md'))));
   if (!kept.length) return null;
-  const remaining = estimateChainRows(config, { maximum: true }).filter(r => !existsSync(join(dir, `${r.label}.md`))).reduce((n, r) => n + r.usd, 0);
+  const remaining = estimateChainRows(config, { maximum: true, typedReads }).filter(r => !existsSync(join(dir, `${r.label}.md`))).reduce((n, r) => n + r.usd, 0);
   return { stages: kept.length, paid: runSpentUsd(dir), remaining };
 }
 // `--replay --dry-run` / `--rematch --dry-run`: the chain's rows at today's prices, then exit 0. An unpriced seat is shown as unpriced (the real side runs refuse one only under a cap).
-function priceSideRunAndExit(what, config, sideDir, routing, zero) {
+function priceSideRunAndExit(what, config, sideDir, routing, zero, typedReads) {
   console.log(`\nChain: ${config.name} - ${config.description}`);
   for (const l of [...routeLines(routing), ...resumeStopLines(routing, what.slice(2)), ...zeroRetentionLines(zero ?? {}), ...skippedRoomLines(routedSeatsWithoutWindow(everySeatOf(config)))]) console.log(l);      // `routing` is the caller's own decision: this runs before the module-level one is made (C4: C2 read the later `const` here, a ReferenceError for every --rematch/--replay --dry-run)
-  printChainRows(config);
+  printChainRows(config, { typedReads });
   if (zero?.refusal) { console.log(''); console.log(`  ${zero.refusal}`); }      // 0.8.4 zero retention: what a real run would stop with (exit 5), said and gone on
-  const sum = unfinishedSideSummary(sideDir, config);
+  const sum = unfinishedSideSummary(sideDir, config, typedReads);
   if (sum) console.log(`\n${what}: ${basename(sideDir)} was started and did not finish: ${sum.stages} stage(s) are on disk (recorded spend so far: ${formatUsd(sum.paid)}); a real run could cost up to ${formatUsd(sum.remaining)} more for the stages still to run, not the whole chain.`);
   process.exit(0);
 }
 // `handoff` / `contract draft` / `digest --provider` with --dry-run: one call, priced as invoke() projects it before sending (the whole prompt as input, the seat's whole maxTokens as output, an Anthropic seat's second attempt).
-function priceSingleCallAndExit(who, seat, { system = '', user = '' }, skip) {
+function priceSingleCallAndExit(who, seat, { system = '', user = '' }, skip, zero) {
   if (needsPrice(seat)) { console.error(`\n${formatCouncilError('COUNCIL-E002', { provider: seat.provider, model: seat.model, problem: priceProblemOf(seat.provider, seat.model), roles: who })}`); process.exit(EXIT_DEGRADABLE); }
   refuseStray(skip);   // the last refusal, after the unpriced-seat one
+  if (zero.refusal) console.log(zero.refusal);
+  else for (const line of zeroRetentionLines(zero)) console.log(line);
   console.log(`${who}: this call could cost up to ${formatUsd(projectStage(seat, { system, user }))}. Nothing was sent and nothing was spent.`);
   process.exit(0);
 }
@@ -1911,7 +2079,10 @@ function recordCallOrCharge(runDir, label, rec, { seat, system, user }, who, mir
     const why = err?.code || err?.message || 'unknown';
     const worst = projectStage(seat, { system, user });
     let line;
-    if (!(worst > 0)) {
+    if (err.published) {
+      // A-DRAFT
+      line = who + ': the cost record is visible but its durability is uncertain (' + why + '). Keep the run and check the recorded amount before continuing.';
+    } else if (!(worst > 0)) {
       line = `${who}: the call was made, but its cost could not be recorded (${why}). Its seat is priced at $0.00, so this run's total is unchanged.`;
     } else {
       // read back, not assumed: a tree member's mirror can refuse AFTER the run-file line is written (that line stays, charged)
@@ -1931,7 +2102,7 @@ function recordCallOrCharge(runDir, label, rec, { seat, system, user }, who, mir
       recordFailedWho = who;
       // a success that could not be recorded is not a success: the command went on to write what it paid for, and only if it is about to exit 0 (the reply was written) does it say so and turn the exit into 16. A cut-off or empty reply exits non-zero
       // by its own path with its own sentence ("nothing was written"), so the claim is never made there.
-      process.on('exit', code => { if (code === 0) { console.error(`${recordFailedWho}: the reply above was written. This command exits 16 only because the cost of the call could not be recorded.`); process.exitCode = EXIT_RUN_FAILED; } });
+      process.on('exit', code => { if (code === 0) { console.error(err.published ? recordFailedWho + ': the reply was written. Check the cost record before continuing.' : `${recordFailedWho}: the reply above was written. This command exits 16 only because the cost of the call could not be recorded.`); process.exitCode = EXIT_RUN_FAILED; } });
     }
     return null;
   }
@@ -2001,9 +2172,8 @@ if (rematchArg) {
     console.error(`--rematch: chain "${chainName}" (recorded in ${originalRunMetaPath}) has no chain config on disk.${outdatedChainHint(chainName)}`);
     process.exit(2);
   }
-  const rawRematchConfig = withSavedPersonaForm(JSON.parse(readFileSync(chainConfigPath, 'utf8')), originalRunMeta);      // 0.8.4 the persona form the original run saved is kept
-  exitOnLint(rawRematchConfig, chainConfigPath);
-  const rematchRouting = routeRun(rawRematchConfig, { meta: originalRunMeta, who: '--rematch', dry: sideDryRun });
+  const rematchSettings = sideSettingsOrExit(chainConfigPath, originalRunMeta, '--rematch');
+  const rematchRouting = routeRun(rematchSettings.config, { dir: originalRunDir, meta: originalRunMeta, who: '--rematch', dry: sideDryRun });
   const originalConfig = rematchRouting.config;
   // CR-MX-001: a layered array where only some seats have a layer is refused, and where each seat of the RESHUFFLED config would send its key is checked before anything else (the lint above ran on the original chain only).
   const rematchConfig = (() => {
@@ -2019,9 +2189,9 @@ if (rematchArg) {
   refuseSideRun('--rematch', originalConfig, originalRunMeta);
   // CR-RC-008: the policy file is THIS project's (`work`). The original is directly in work/runs (the placement check above), so `work` is the project that owns the run; the run's recorded folder is gone when the project was moved or renamed, and "no folder, so no policy" would have let the rematch past a monthly limit.
   const rematchZero = zeroRetentionRun(rematchConfig, { meta: originalRunMeta, who: '--rematch', dry: sideDryRun });      // 0.8.4 zero retention, on the roster the rematch sends
-  sideGateOrExit(rematchConfig, everySeatOf(rematchConfig));
+  sideGateOrExit(rematchConfig, everySeatOf(rematchConfig), work, null, null, rematchSettings.typedReads);
   if (sideDryRun) refuseStray();   // T1-1: a dry run prints after the gate and has no refusal of its own below; a real rematch is checked after its key, price and already-run refusals, further down
-  if (sideDryRun) priceSideRunAndExit('--rematch', rematchConfig, join(dirname(originalRunDir), `${basename(originalRunDir)}.rematch-${seed}`), rematchRouting, rematchZero);
+  if (sideDryRun) priceSideRunAndExit('--rematch', rematchConfig, join(dirname(originalRunDir), `${basename(originalRunDir)}.rematch-${seed}`), rematchRouting, rematchZero, rematchSettings.typedReads);
 
   // Every seat the rematch can call, the same list the main run checks (everySeatOf): it used to name
   // eight slots by hand and missed seats.alternatives, seats.deep_dive and every later seat kind, so a
@@ -2047,14 +2217,15 @@ if (rematchArg) {
   refuseStray();   // T1-1: the last refusal before the budget, the folder and the first call (every refusal of this block is above)
   // T5a: a PAID rematch waits for a limit a person types, in the rematch folder itself (made here, after every refusal above). The seed is part of the folder's name, so the printed next step carries it: a second invocation without it would be another rematch.
   const rematchAgain = againCommand(argv.includes('--rematch-seed') ? [] : ['--rematch-seed', String(seed)]);
+  const rematchStart = beginSideRun('--rematch', rematchRunDir, fingerprintInputs(originalRequest, rematchConfig));
   const rematchCap = rematchPaid ? await sideLimitOrExit({
-    verb: 'rematch', dir: rematchRunDir, runId: rematchRunId, config: rematchConfig, subject: { chain: chainName, task: originalTaskPath }, again: rematchAgain,
-    scopeBaseOf: () => ({ taskSha256: sha256Hex(originalRequest), contextSha256: null, chainSha256: sha256Hex(readFileSync(chainConfigPath)), policySha256: policySha256Of(work), sensitivityFloor: null, piiMode: null }),
+    verb: 'rematch', dir: rematchRunDir, runId: rematchRunId, config: rematchConfig, subject: { chain: chainName, task: originalTaskPath }, again: rematchAgain, typedReads: rematchSettings.typedReads,
+    scopeBaseOf: () => ({ taskSha256: sha256Hex(originalRequest), contextSha256: null, chainSha256: rematchSettings.chainSha256, policySha256: policySha256Of(work), sensitivityFloor: null, piiMode: null }),
   }) : maxUsd;
   setBudgetOrExit(rematchCap); // before armSideRun: setBudget starts the counters again, and the earlier sittings' spend is counted into them
-  const rematchSide = armSideRun('--rematch', rematchRunDir, rematchConfig, fingerprintInputs(originalRequest, rematchConfig));
+  const rematchSide = armSideRun(rematchStart, rematchConfig);
   if (!existsSync(join(rematchRunDir, 'run.json'))) writeFileSync(join(rematchRunDir, 'run.json'), JSON.stringify({
-    chain: chainName, task: originalTaskPath, rematchOf: basename(originalRunDir), rematchSeed: seed,
+    chain: chainName, task: originalTaskPath, rematchOf: basename(originalRunDir), rematchSeed: seed, ...rematchSettings.record,
   }, null, 2));
 
   console.log(`\nrematch of ${basename(originalRunDir)} (chain: ${chainName}, seed: ${seed})`);
@@ -2064,7 +2235,7 @@ if (rematchArg) {
   try {
     rematchResult = await runChain({
       request: originalRequest,
-      config: rematchConfig,
+      config: rematchConfig, ladderRounds: rematchSettings.typedReads,
       log: line => console.log(terminalSafe(line)),
       onStage: rematchSide.onStage,
     });
@@ -2080,6 +2251,7 @@ if (rematchArg) {
   }
 
   writeFileSync(join(rematchRunDir, 'deliverable.md'), rematchResult.deliverable);
+  recordPlanChecks(rematchRunDir, { result: rematchResult, task: originalRequest, log: line => console.log(terminalSafe(line)) });
   const rematchBoard = renderBoardMd({ runId: rematchRunId, result: rematchResult });
   if (rematchBoard) writeFileSync(join(rematchRunDir, 'BOARD.md'), rematchBoard);
   const newReport = reportJsonShape({
@@ -2115,6 +2287,7 @@ if (argv.includes('--replay')) {
     process.exit(2);
   }
   const runDir = resolve(work, runArg);
+  requireOrdinaryRun(runDir);
   if (!existsSync(join(runDir, 'report.json')) || !existsSync(join(runDir, 'run.json'))) {
     console.error(`--replay: ${runDir} is not a completed run folder (needs run.json and report.json)`);
     process.exit(2);
@@ -2150,25 +2323,32 @@ if (argv.includes('--replay')) {
   { const bad = chainNameRefusal(runMetaForChain.chain, `--replay: the chain recorded in ${join(runDir, 'run.json')}`); if (bad) { console.error(bad); process.exit(2); } }
   const chainsDirCandidates = [join(work, 'chains'), join(pkg, 'chains')];
   const chainsDir = chainsDirCandidates.find(d => existsSync(join(d, `${runMetaForChain.chain}.json`))) || chainsDirCandidates[1];
-  let replayPaid = false;
+  let replayPaid = false, replaySettings, replayBeforeRouting, checkedReplayConfig;
   {
     const replayChainPath = join(chainsDir, `${runMetaForChain.chain}.json`);
-    let rawReplayConfig = null;
-    try { rawReplayConfig = withSavedPersonaForm(JSON.parse(readFileSync(replayChainPath, 'utf8')), runMetaForChain); } catch { /* council-replay reports a missing or bad chain itself */ }
-    if (rawReplayConfig) {
-      exitOnLint(rawReplayConfig, replayChainPath);
-      let replayConfig = null, replayRouting = null;
-      try { replayRouting = routeRun(rawReplayConfig, { meta: runMetaForChain, who: '--replay', dry: sideDryRun }); replayConfig = replayRouting.config; } catch { /* reported by council-replay */ }
-      if (replayConfig) {
-        refuseSideRun('--replay', replayConfig, runMetaForChain);
-        const replayZero = zeroRetentionRun(replayConfig, { meta: runMetaForChain, who: '--replay', dry: sideDryRun });      // 0.8.4 zero retention, on the roster the replay sends
-        sideGateOrExit(replayConfig, everySeatOf(replayConfig));   // CR-RC-008: this project's policy file, as for --rematch
-        if (sideDryRun) refuseStray();   // T1-1: as for --rematch; a real replay is checked below
-        if (sideDryRun) priceSideRunAndExit('--replay', replayConfig, replayDirFor(runDir, date), replayRouting, replayZero);
-        replayPaid = chainIsPaid(replayConfig);
-        refuseUnpricedOrExit(replayConfig, maxUsd, { paidStart: replayPaid });
-        refuseNoneOnPaidStart(replayConfig); refuseUnreadableUsdLimitOnPaidStart(replayConfig);
+    let source;
+    try { source = readFileSync(replayChainPath, 'utf8'); } catch { /* council-replay diagnoses a missing chain */ }
+    if (source !== undefined) {
+      replaySettings = sideSettingsOrExit(replayChainPath, runMetaForChain, '--replay', source);
+      replayBeforeRouting = JSON.stringify(replaySettings.config);
+      let replayRouting;
+      try {
+        replayRouting = routeRun(replaySettings.config, { dir: runDir, meta: runMetaForChain, who: '--replay', dry: sideDryRun });
+      } catch {
+        // A transport without a route cannot be quoted or given a limit.
+        console.error('--replay: the chain could not be read before the run, so no limit can be asked for it. Nothing was started.');
+        process.exit(2);
       }
+      const replayConfig = replayRouting.config;
+      checkedReplayConfig = replayConfig;
+      refuseSideRun('--replay', replayConfig, runMetaForChain);
+      const replayZero = zeroRetentionRun(replayConfig, { meta: runMetaForChain, who: '--replay', dry: sideDryRun });
+      sideGateOrExit(replayConfig, everySeatOf(replayConfig), work, null, null, replaySettings.typedReads);
+      if (sideDryRun) refuseStray();
+      if (sideDryRun) priceSideRunAndExit('--replay', replayConfig, replayDirFor(runDir, date), replayRouting, replayZero, replaySettings.typedReads);
+      replayPaid = chainIsPaid(replayConfig);
+      refuseUnpricedOrExit(replayConfig, maxUsd, { paidStart: replayPaid });
+      refuseNoneOnPaidStart(replayConfig); refuseUnreadableUsdLimitOnPaidStart(replayConfig);
     }
     // a dry run prices the chain recorded in the run; one that cannot be read is not priced, and not run
     if (sideDryRun) { console.error('--replay: --dry-run prices the chain recorded in the run, and that chain could not be read (running the replay without --dry-run refuses it and says why). Nothing was run and nothing was spent.'); process.exit(2); }
@@ -2188,21 +2368,29 @@ if (argv.includes('--replay')) {
       date,
       log: (...parts) => console.log(terminalSafe(parts.join(' '))),
       allowTaskDrift: argv.includes('--allow-task-drift'),
-      prepareConfig: c => { const kept = withSavedPersonaForm(c, runMetaForChain); try { return routeRun(kept, { meta: runMetaForChain, who: '--replay' }).config; } catch { return kept; } },      // 0.8.4 the persona form the run saved is kept (the pre-read above does the same)      // 0.8.4 the Claude route: the run's own route, as the gate above saw it; a chain the route cannot resolve (a transport with no route for a paid seat) is read as it is, as before, and the guard in onReady refuses it
+      prepareConfig: (config, meta) => {
+        if (!replaySettings || JSON.stringify(meta) !== JSON.stringify(runMetaForChain)
+            || JSON.stringify(config) !== replayBeforeRouting) {
+          throw new Error('The saved run or chain changed while preparing this replay. Check both before trying again.');
+        }
+        // Reuse the exact roster admitted, priced and checked above.
+        return checkedReplayConfig;
+      },
       onReady: async ({ dir, config, fingerprint, taskText }) => {
         // the decision is the config that RUNS: if the CLI could not pre-read it (so no key, price, policy or `none` check ran for it) and it turns out paid, nothing is run ungated
         const paidNow = chainIsPaid(config);
         if (paidNow && !replayPaid) { console.error('--replay: the chain could not be read before the run, so no limit can be asked for it. Nothing was started.'); process.exit(2); }
         if (!paidNow && replayPaid) { setBudgetOrExit(maxUsd); console.log(`cap:   ${maxUsd === null ? 'none - this replay has no spend ceiling' : `${formatUsd(maxUsd)} (--max-usd)`}`); }
+        const replayStart = beginSideRun('--replay', dir, fingerprint);
         if (paidNow) {
           const replayCap = await sideLimitOrExit({
-            verb: 'replay', dir, runId: basename(dir), config, subject: { chain: config.name, task: runMetaForChain.task }, again: replayAgain,
-            scopeBaseOf: () => ({ taskSha256: sha256Hex(taskText), contextSha256: null, chainSha256: sha256Hex(readFileSync(join(chainsDir, `${runMetaForChain.chain}.json`))), policySha256: policySha256Of(work), sensitivityFloor: null, piiMode: null }),
+            verb: 'replay', dir, runId: basename(dir), config, subject: { chain: config.name, task: runMetaForChain.task }, again: replayAgain, typedReads: replaySettings.typedReads,
+            scopeBaseOf: () => ({ taskSha256: sha256Hex(taskText), contextSha256: null, chainSha256: replaySettings.chainSha256, policySha256: policySha256Of(work), sensitivityFloor: null, piiMode: null }),
           });
           setBudgetOrExit(replayCap);
           console.log(`cap:   ${formatUsd(replayCap)} (the limit typed for this replay)`);
         }
-        return armSideRun('--replay', dir, config, fingerprint);
+        return armSideRun(replayStart, config);
       },
     });
     console.log(`\nWrote ${replayDir} (report.json, deliverable.md, replay-diff.json).`);
@@ -2413,6 +2601,8 @@ const chainName = flag('chain', null);
 const taskPath = flag('task', null);
 const fromRun = flag('from-run', null);
 const resumeRun = flag('resume', null);
+// Candidate pauses require a compatible controller and a current grant.
+if (typeof resumeRun === 'string') requireOrdinaryRun(resolve(resumeRun), true);
 // A flag that takes a path or a name but was given none comes back from flag() as `true`, which
 // then reached resolve()/readFileSync as a boolean and threw a raw TypeError (bug audit 2026-09-23,
 // CLI backlog). A usage error instead, before anything else runs.
@@ -2657,6 +2847,11 @@ if (resumeRun) {
     console.error(`--resume: ${resumeDir} has no readable run.json (${e.code || e.message}) - it is not a run folder this CLI can resume.`);
     process.exit(2);
   }
+  if (unsupportedRun(resumeMeta)) { console.error(unsupported); process.exit(2); }
+  if (process.env.COUNCIL_REQUIRE_SECRET_LEDGER === '1' && !savedSecretChoicesMatch(resumeDir, resumeMeta)) {
+    console.error('--resume: the saved key-shaped-text override has no matching approval. Check it in the terminal before continuing.');
+    process.exit(2);
+  }
   if (resumeMeta.rematchOf) {
     console.error(`--resume: ${basename(resumeDir)} is a --rematch of ${resumeMeta.rematchOf}, which cannot be resumed. Run the --rematch again instead.`);
     process.exit(2);
@@ -2716,7 +2911,7 @@ if (config && typeof config === 'object' && config.advise !== undefined) {
 // 0.8.4 the persona form for ONE run (src/persona-form.js): `--persona-form title|voice` overlays the chain's seat_personas.form before anything reads it (the lint just below, the pre-flight list, the estimate, the prompts, the report). It is saved in run.json
 // (`persona_form`) only when typed at a START; a resume keeps the saved form, accepts the same form and refuses the other one before anything is sent; a chain that does not switch seat_personas on refuses it (nothing here turns the switch on). The decision is made here, before the lint, so
 // the lint's own refusals hold under the chosen form.
-const personaFormDecision = decidePersonaForm(config, { typed: flag('persona-form', undefined), saved: resumeMeta?.persona_form, resumed: !!resumeMeta });
+const personaFormDecision = personaForRun(config, resumeMeta, flag('persona-form', undefined));
 if (personaFormDecision.refusal) { console.error(personaFormDecision.refusal); process.exit(2); }
 config = personaFormDecision.config;
 // A positive whole number or nothing. Bug-audit fix, 2026-09-23 (GuardLayer backlog): `--rounds
@@ -2797,9 +2992,11 @@ function criteriaOfRun(dir) {
   // (chain.js runs the feasibility retry, then the meta retry). Taking criteria.md reused rejected
   // criteria and repeated the Zofia three-paid-rounds incident. runChain() also re-checks both
   // guards on criteria handed in this way.
-  const label = ['criteria-retry', 'criteria-feasibility-retry', 'criteria'].find(l => existsSync(join(dir, `${l}.md`))) || 'criteria';
-  if (!existsSync(join(dir, `${label}.md`))) { console.error(`--from-run: ${dir} has neither report.json nor criteria.md - nothing to reuse.`); process.exit(2); }
-  const raw = readFileSync(join(dir, `${label}.md`), 'utf8');
+  const routed = hasRoute(dir);
+  const label = ['criteria-retry', 'criteria-feasibility-retry', 'criteria'].find(l => routed
+    ? readRunFile(dir, l + '.md').text !== undefined : existsSync(join(dir, l + '.md')));
+  if (!label) { console.error(`--from-run: ${dir} has neither report.json nor criteria.md - nothing to reuse.`); process.exit(2); }
+  const raw = routed ? readRunFile(dir, label + '.md').text : readFileSync(join(dir, label + '.md'), 'utf8');
   try { return JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)).criteria; } catch {
     console.error(`--from-run: ${join(dir, `${label}.md`)} holds no readable criteria.`);
     process.exit(2);
@@ -2828,6 +3025,7 @@ function readRequired(path, what) {
   return readFileSync(path, 'utf8');
 }
 if (fromRun) {
+  requireOrdinaryRun(resolve(fromRun));
   config.criteria = criteriaOfRun(resolve(fromRun));
   handedDraft = firstDraftOfRun(resolve(fromRun), '--from-run'); // the run's FIRST draft (build-retry.md over build.md; FX-15: a builder's DECLINED lines are not part of it)
 }
@@ -2846,6 +3044,7 @@ if (draftPath) handedDraft = readRequired(draftPath, '--draft');
 // relative to the directory the run was started in (run.json's cwd) - the same rule as the task.
 const fromRunDirOnResume = resumeMeta?.fromRun ? resolve(resumeMeta.cwd || work, resumeMeta.fromRun) : null;
 if (resumeMeta?.fromRun && !fromRun) {
+  requireOrdinaryRun(fromRunDirOnResume);
   config.criteria = criteriaOfRun(fromRunDirOnResume);
   // Bug-audit fix, 2026-09-16: this branch restored the original run's criteria but never its
   // handed draft. A run started with `--from-run <X>` and NO separate `--draft` (the normal case
@@ -2888,11 +3087,13 @@ const configAsWritten = config;
 // 0.8.4 the Claude route (src/resolve-run.js): the Claude seats go straight to Anthropic, through OpenRouter, or to the person's own Claude Code sessions. `--claude-route auto|anthropic|openrouter|session`, else COUNCIL_CLAUDE_ROUTE (operator-only: a project .env cannot set it), else auto.
 // A bad value (anything that is not a route) refuses the start on ANY chain, the dry run included, as a bad COUNCIL_PII_GATE does; a malformed key never routes silently. A resume decides afresh from what only the person controls and is
 // never moved by run.json: when an auto decision differs from the route the run began with, it stops before any paid call (resolve-run.js step 4). The one record it does obey: a run that began as a SESSION run stays one when no route is typed (a run keeps its seats; it can only move toward no API spend), and goes to the API only when the person types a route (resolve-run.js step 1b).
-const claudeRouting = routeRun(config, { meta: resumeMeta, dry: dryRun });
+const claudeRouting = routeRun(config, { dir: resumeRun ? resolve(resumeRun) : null, meta: resumeMeta, dry: dryRun });
 config = claudeRouting.config;
 if (claudeRouting.route !== 'anthropic') exitOnLint(config, configPath);      // the lint above read the chain as written; through OpenRouter, or answered by sessions, the roster is another one (prices, hosts), so it is read again as it will be sent, before anything is paid
 const claudeRoute = claudeRouting.route;      // 'anthropic' | 'openrouter' | 'session'; the route a new run records, and what the start log and the dry run say
 const zeroRet = zeroRetentionRun(config, { meta: resumeMeta, dry: dryRun });      // 0.8.4 the optional zero-retention setting, decided on the roster as the route sends it
+// Price the traversal actually selected. Keep the source configuration for replay and hashing.
+const quoteConfig = ladderEstimateConfig(config, ladderTyped ?? resumeMeta?.ladder);
 // 0.8.4 D10 (plan A T5.5): does this invocation ask for the privacy switch (`--approve-excerpts`, or the chain's `approve_excerpts: true`)? Read once here, for a start and a resume alike. The switch itself is recorded in
 // the gate ledger by the gate module (a later part of D10); this is only the ask, and it has no way to ask for "off".
 const excerptSwitchAsked = excerptSwitchRequest({ flag: argv.includes('--approve-excerpts'), config });
@@ -2922,7 +3123,7 @@ let policyWarnings = [];
 // evaluates it against the run's own working directory.
 {
   // src/run-preflight.js (the same gate `council tree start` asks before it writes a tree's record)
-  const gate = policyGate({ config, allSeats, work, typedReads: ladderTypedReads(), policyCwd: resumeMeta?.cwd || work, signoffFlag: signoffFlag || (typeof resumeMeta?.signoff === 'string' && resumeMeta.signoff.trim() !== '' ? resumeMeta.signoff : undefined),   // C-025 part 2: a newly typed sign-off, else the one saved in run.json at the start, else the task file's `signoff:` line. run.json is project-writable text (owner choice A: trust it after strict checks): the saved value counts only as a non-empty string, the shape --signoff accepts; anything else is ignored, so it can neither pass a policy nor shadow the task file's own line
+  const gate = policyGate({ config: quoteConfig, allSeats, work, typedReads: ladderTypedReads(), policyCwd: resumeMeta?.cwd || work, signoffFlag: signoffFlag || (typeof resumeMeta?.signoff === 'string' && resumeMeta.signoff.trim() !== '' ? resumeMeta.signoff : undefined),   // C-025 part 2: a newly typed sign-off, else the one saved in run.json at the start, else the task file's `signoff:` line. run.json is project-writable text (owner choice A: trust it after strict checks): the saved value counts only as a non-empty string, the shape --signoff accepts; anything else is ignored, so it can neither pass a policy nor shadow the task file's own line
     // MLLM Coder v4 item 4: the change request's target_file and the operator's signoff, so required_signoff_paths can fire end to end. The task file is read here rather than at its
     // normal spot further down because the policy gate runs first.
     // Bug audit 2026-10-24 C-025 part 1: on a plain `--resume` (every MCP resume_run) `--task` is absent, so the task text was '' and `required_signoff_paths` found no target_file and passed: a resume skipped the sign-off check a start would have refused (exit 12). A resume reads the task file the run recorded
@@ -2955,15 +3156,23 @@ const capsRunWide = !capsOn.length ? null : argv.includes('--max-usd') ? 'flag' 
 const capsChainRefusals = capsStartRefusals(config, capsOn, { limitUsd: capsLimitRead?.usd ?? null, limitUnreadable: capsLimitRead?.unreadable ?? null, runWide: capsRunWide });
 const startRefusals = [...(capsClass ? [capsClassRefusalEntry(capsClass, capsOn)] : []), ...capsChainRefusals, ...(zeroRet.refusal ? [{ code: 'zero_retention_refused', exit: EXIT_DEGRADABLE, sentence: zeroRet.refusal }] : [])];
 if (dryRun) refuseStray();   // T1-1: a dry run prints after the policy gate and has no refusal of its own below (the removed flags, the gate are above); a real run is checked at its folder, below
+// Keep task reads inside their existing dry-run paths, after each path's
+// refusals. The forecast never enters a quote, approval or live invocation.
+function planningPreview() {
+  const file = taskPath ? resolve(work, taskPath) : null;
+  const taskChars = file && existsSync(file) ? readFileSync(file, 'utf8').length : null;
+  const planning = resumeRun || resumeMeta || (file && taskChars === null) ? null
+    : planningForecast(quoteConfig, { taskChars, draftChars: handedDraft?.length ?? 0, typedReads: ladderTypedReads() });
+  return { taskChars, planning };
+}
 if (dryRun && argv.includes('--json')) {
   // The same dry run as one JSON document on stdout (src/dry-run.js), plus which seat lacks which
   // key. Nothing else is printed, so a caller can parse the whole output.
-  const taskFileForDry = taskPath ? resolve(work, taskPath) : null;
-  const taskChars = taskFileForDry && existsSync(taskFileForDry) ? readFileSync(taskFileForDry, 'utf8').length : null;
-  console.log(JSON.stringify({ ...dryRunReport(config, {
+  const { taskChars, planning } = planningPreview();
+  console.log(JSON.stringify({ ...dryRunReport(quoteConfig, {
     fromRun, taskChars, defaultCapUsd: maxUsd ?? null, typedReads: ladderTypedReads(),
     history: forecastCost(config.name, join(work, 'runs')),
-  }), ...(policyWarnings.length ? { policyWarnings } : {}), ...(startRefusals.length ? { startRefusals } : {}), ...(zeroRet.on ? { zeroRetention: { on: true, asOf: zeroRet.asOf, source: zeroRet.source, covered: zeroRet.covered, notCovered: zeroRet.notCovered, lines: zeroRetentionLines(zeroRet), ...(zeroRet.stops.length ? { stops: zeroRet.stops } : {}) } } : {}), ...(claudeRoute !== 'anthropic' || ['key_state', 'recorded'].includes(claudeRouting.why) ? { claudeRoute: { route: claudeRoute, why: claudeRouting.why, seats: claudeRouting.routed.length, lines: [...routeLines(claudeRouting), ...sessionStopsLines(claudeRouting, config, { draft: Boolean(draftPath) }), ...resumeStopLines(claudeRouting), ...skippedRoomLines(routedSeatsWithoutWindow(everySeatOf(config)))] } } : {}) }, null, 2));
+  }), ...(planning ? { planningForecast: planning } : {}), ...(policyWarnings.length ? { policyWarnings } : {}), ...(startRefusals.length ? { startRefusals } : {}), ...(zeroRet.on ? { zeroRetention: { on: true, asOf: zeroRet.asOf, source: zeroRet.source, covered: zeroRet.covered, notCovered: zeroRet.notCovered, lines: zeroRetentionLines(zeroRet), ...(zeroRet.stops.length ? { stops: zeroRet.stops } : {}) } } : {}), ...(claudeRoute !== 'anthropic' || ['key_state', 'recorded'].includes(claudeRouting.why) ? { claudeRoute: { route: claudeRoute, why: claudeRouting.why, seats: claudeRouting.routed.length, lines: [...routeLines(claudeRouting), ...sessionStopsLines(claudeRouting, config, { draft: Boolean(draftPath) }), ...resumeStopLines(claudeRouting), ...skippedRoomLines(routedSeatsWithoutWindow(everySeatOf(config)))] } } : {}) }, null, 2));
   process.exit(0);
 }
 
@@ -2974,12 +3183,12 @@ if (dryRun) {
   // A dry run prices the chain from the config's own declared token
   // assumptions. It calls nothing, so it costs nothing.
   console.log(`\nChain: ${config.name} - ${config.description}`);
-  console.log((roundLimitsOf(config).overseer !== null ? `Overseer rounds: ${roundLimitsOf(config).overseer} (a round ends when the top layer gives a verdict; the run stops, resumable, at that cap or when a layer's revision bound is reached; at most ${roundLimitsOf(config).passes} passes, a ceiling, not a plan)\n` : roundLimitsOf(config).ladder ? `Rounds: none (a ladder chain: layer 1 in blocks of ${roundLimitsOf(config).ladder.block} revisions, ${roundLimitsOf(config).ladder.visits} layer-2 visits, then a top-layer read; the run ends on agreement, a stuck debate, the limit you type or your stop${ladderTypedReads() !== null ? `; you typed ${ladderTypedReads()} top-layer reads as your own bound` : ''})\n` : `Rounds: ${roundLimitsOf(config).passes}\n`));   // A-DRAFT (WORDING LAD-R38). CHANGED ACCEPTED (0.8.4 --rounds fix-up, C&C ruling 11 Nov 2026): the recorded suffix "; you typed N top-layer reads as your own bound" now prints when ladderTypedReads() (a typed or saved number) is set; OLD it read the chain file's own passes, which a typed --rounds on a ladder chain never set (so the line said "none" beside an upper figure of N reads) and which printed "you typed" for a chain's own limit. NO new words.
+  console.log((roundLimitsOf(quoteConfig).overseer !== null ? `Overseer rounds: ${roundLimitsOf(quoteConfig).overseer} (a round ends when the top layer gives a verdict; the run stops, resumable, at that cap or when a layer's revision bound is reached; at most ${roundLimitsOf(quoteConfig).passes} passes, a ceiling, not a plan)\n` : roundLimitsOf(quoteConfig).ladder ? `Rounds: none (a ladder chain: layer 1 in blocks of ${roundLimitsOf(quoteConfig).ladder.block} revisions, ${roundLimitsOf(quoteConfig).ladder.visits} layer-2 visits, then a top-layer read; the run ends on agreement, a stuck debate, the limit you type or your stop${ladderTypedReads() !== null ? `; you typed ${ladderTypedReads()} top-layer reads as your own bound` : ''})\n` : `Rounds: ${roundLimitsOf(quoteConfig).passes}\n`));   // A-DRAFT (WORDING LAD-R38). CHANGED ACCEPTED (0.8.4 --rounds fix-up, C&C ruling 11 Nov 2026): the recorded suffix "; you typed N top-layer reads as your own bound" now prints when ladderTypedReads() (a typed or saved number) is set; OLD it read the chain file's own passes, which a typed --rounds on a ladder chain never set (so the line said "none" beside an upper figure of N reads) and which printed "you typed" for a chain's own limit. NO new words.
   for (const l of [...routeLines(claudeRouting), ...sessionStopsLines(claudeRouting, config, { draft: Boolean(draftPath) }), ...resumeStopLines(claudeRouting), ...zeroRetentionLines(zeroRet), ...personaFormLines(personaFormDecision), ...skippedRoomLines(routedSeatsWithoutWindow(everySeatOf(config)))]) console.log(l);      // 0.8.4 the Claude route: the route this chain was priced on, before the rows (C3: the C2 commit named it for the JSON and the replay dry run only; a direct run with a usable key prints nothing here)
-  const rows = printChainRows(config, { fromRun, typedReads: ladderTypedReads() });
-  console.log(`\n  Expected: the chain's assumed sizes, the typical output of a review, ${roundLimitsOf(config).ladder ? ladderExpectedWords(roundLimitsOf(config), ladderTypedReads()) : roundLimitsOf(config).overseer !== null ? 'seven overseer rounds each ending after ONE climb through the layers, no inner revisions (the plain-run shape; a clean first climb stops early and costs less)'.replace('seven', String(roundLimitsOf(config).overseer)) : 'every round up to the cap; a clean first critique stops early and costs less'}. Upper estimate: every planned call writes its seat's whole output allowance (an Anthropic seat's one retry is included); a pass that asks a silent seat again, the retry of a cut-off reply from another seat and the stages a chain does not list are not priced, and the spend cap stops them. The cap can stop a run between the two figures.${roundLimitsOf(config).overseer !== null ? ` For this chain the upper estimate counts every allowed revision used in every overseer round (layer 1 up to ${roundLimitsOf(config).layerRevisions[1]}, layer 2 up to ${roundLimitsOf(config).layerRevisions[2]} per round); it counts the in-pass re-asks (up to 2 per seat) at the review's expected cost, but not up to 2 consecutive passes that re-ask a silent seat, the explicit asks of a silent judge, answer-back calls, ${notesMemoryClause(config) ? `${notesMemoryClause(config)}, ` : ''}or the larger prompt the top layer reads. The limit you type is the only ceiling.` : roundLimitsOf(config).ladder ? ` For this chain the upper estimate is priced on ${ladderUpperWords(roundLimitsOf(config), ladderTypedReads())}. It does not count the stages a chain does not list, answer-back calls or the larger prompt the top layer reads. The limit you type is the only ceiling.` : ''}`);
+  const rows = printChainRows(quoteConfig, { fromRun, typedReads: ladderTypedReads() });
+  console.log(`\n  Expected: the chain's assumed sizes, the typical output of a review, ${roundLimitsOf(quoteConfig).ladder ? ladderExpectedWords(roundLimitsOf(quoteConfig), ladderTypedReads()) : roundLimitsOf(quoteConfig).overseer !== null ? 'seven overseer rounds each ending after ONE climb through the layers, no inner revisions (the plain-run shape; a clean first climb stops early and costs less)'.replace('seven', String(roundLimitsOf(quoteConfig).overseer)) : 'every round up to the cap; a clean first critique stops early and costs less'}. Upper estimate: every planned call writes its seat's whole output allowance (an Anthropic seat's one retry is included); a pass that asks a silent seat again, the retry of a cut-off reply from another seat and the stages a chain does not list are not priced, and the spend cap stops them. The cap can stop a run between the two figures.${roundLimitsOf(quoteConfig).overseer !== null ? ` For this chain the upper estimate counts every allowed revision used in every overseer round (layer 1 up to ${roundLimitsOf(quoteConfig).layerRevisions[1]}, layer 2 up to ${roundLimitsOf(quoteConfig).layerRevisions[2]} per round); it counts the in-pass re-asks (up to 2 per seat) at the review's expected cost, but not up to 2 consecutive passes that re-ask a silent seat, the explicit asks of a silent judge, answer-back calls, ${notesMemoryClause(config) ? `${notesMemoryClause(config)}, ` : ''}or the larger prompt the top layer reads. The limit you type is the only ceiling.` : roundLimitsOf(quoteConfig).ladder ? ` For this chain the upper estimate is priced on ${ladderUpperWords(roundLimitsOf(quoteConfig), ladderTypedReads())}. It does not count the stages a chain does not list, answer-back calls or the larger prompt the top layer reads. The limit you type is the only ceiling.` : ''}`);
   for (const w of policyWarnings) console.log(`\n  policy warning - ${w}`);
-  { const cc = callCeilingOf(config); if (cc) console.log(`\n  ${cc.words.split('\n').join('\n  ')}`); }   // 0.8.4 S11 (A-DRAFT S11-w1..w4): the most calls the chain's rules allow; the JSON carries the same as `callCeiling`
+  { const cc = callCeilingOf(quoteConfig); if (cc) console.log(`\n  ${cc.words.split('\n').join('\n  ')}`); }   // 0.8.4 S11 (A-DRAFT S11-w1..w4): the most calls the chain's rules allow; the JSON carries the same as `callCeiling`
   for (const line of priceTableLines()) console.log(`  ${line}`);
   for (const line of userPriceLines()) console.log(`  ${line}`);
   { const pref = preferenceSentence(preferenceRows(everySeatSlotsOf(config).map(({ seat }) => seat))); if (pref) console.log(`  ${pref}`); }   // the limit-screen cleanup (1 Nov 2026): the host preference moved here from the per-cap screen
@@ -2987,11 +3196,12 @@ if (dryRun) {
   // and a 30,000-token one priced the same (walked 2026-09-25). With --task, say how the task
   // compares, and reprice with it added when it is larger. Four characters per token is a rough
   // rule, not a tokenizer; the per-run cap still checks every real prompt before it is sent.
-  if (taskPath && existsSync(resolve(work, taskPath))) {
+  const { taskChars, planning } = planningPreview();
+  if (taskChars !== null) {
     const assumed = config.estimate?.promptTokens ?? DEFAULT_ESTIMATE.promptTokens;
-    const taskTokens = Math.ceil(readFileSync(resolve(work, taskPath), 'utf8').length / 4);
+    const taskTokens = Math.ceil(taskChars / 4);
     if (taskTokens > assumed) {
-      const biggerConfig = { ...config, estimate: { ...(config.estimate || DEFAULT_ESTIMATE), promptTokens: assumed + taskTokens } };
+      const biggerConfig = { ...quoteConfig, estimate: { ...(config.estimate || DEFAULT_ESTIMATE), promptTokens: assumed + taskTokens } };
       const bigger = estimateChainRows(biggerConfig, { fromRun, typedReads: ladderTypedReads() }).reduce((sum, r) => sum + r.usd, 0);
       const biggerMax = estimateChainRows(biggerConfig, { fromRun, maximum: true, typedReads: ladderTypedReads() }).reduce((sum, r) => sum + r.usd, 0);
       console.log(`  Your task is roughly ${taskTokens} tokens, more than the ${assumed} this estimate assumes for a whole prompt.`);
@@ -3000,6 +3210,7 @@ if (dryRun) {
       console.log(`  Your task (roughly ${taskTokens} tokens) fits inside the ${assumed}-token prompt this estimate assumes.`);
     }
   }
+  if (planning) console.log('  ' + planningForecastLine(planning));
   // mock/external are synthetic seats that are never billed and were never
   // going to be in pricing.json - only a real provider's missing price is
   // worth telling anyone about.
@@ -3053,7 +3264,8 @@ capsArmed = capsOn.length ? capsInForce(config, capsOn) : [];
 if (resumeMeta) {
   const dir = resolve(resumeRun);
   const named = resumeMeta.caps && typeof resumeMeta.caps === 'object' && !Array.isArray(resumeMeta.caps) ? Object.keys(resumeMeta.caps) : [];
-  const verdict = capsResumeVerdict({ switchCaps: capsOn, armed: capsArmed, meta: resumeMeta, entries: capsOn.length ? readdirSync(dir, { recursive: true }) : [], consumed: named.filter(id => runCapAuthority(dir, { runId: basename(dir), capName: id }).status === 'ok') });
+  const entries = capsOn.length ? readdirSync(dir, { recursive: true }).filter(name => !isReviewFormatRecord(dir, name)) : [];
+  const verdict = capsResumeVerdict({ switchCaps: capsOn, armed: capsArmed, meta: resumeMeta, entries, consumed: named.filter(id => runCapAuthority(dir, { runId: basename(dir), capName: id }).status === 'ok') });
   if (verdict.refuse) { console.error(verdict.refuse); process.exit(2); }   // A-DRAFT sentences (src/caps.js)
 }
 
@@ -3452,7 +3664,7 @@ if (treeLineage && resumeRun) roundChoices = backedRoundChoices(join(dirname(res
     if (named === null) return null;
     const stopId = secretGateStopId(pause);
     const a = typeof named === 'string' ? stopDecisionAnswerOf(runDir, stopId, choice, { gate: named }) : null;
-    if (!a || a.relayed !== true || !relayedSecretAnswerOf(runDir, a.gate, stopId, choice, a.person_words)) { console.error(`--stop-gate ${typeof named === 'string' ? named.slice(0, 40) : ''}: no answered, person-only stop_decision gate of this run by that name matches this credential-shaped pause (${stopId}) and this choice (${choice}), relayed with the person's words, within ten minutes of its answer. Nothing was recorded, run or sent.`); process.exit(2); }   // A-DRAFT (LAD-Q9-5)
+    if (!a || a.relayed !== true || !relayedSecretAnswerOf(runDir, a.gate, stopId, choice, a.person_words, pause)) { console.error(`--stop-gate ${typeof named === 'string' ? named.slice(0, 40) : ''}: no answered, person-only stop_decision gate of this run by that name matches this credential-shaped pause (${stopId}) and this choice (${choice}), relayed with the person's words, within ten minutes of its answer. Nothing was recorded, run or sent.`); process.exit(2); }   // A-DRAFT (LAD-Q9-5)
     stopGateNamed = named;
     return { gate: a.gate, personWords: a.person_words, at: a.at };
   };
@@ -3549,7 +3761,7 @@ if (treeLineage && resumeRun) roundChoices = backedRoundChoices(join(dirname(res
     const rel = relayedSecretChoice('continue', pause);   // 0.8.4 (Q9): the person's continue, relayed: it allows the value(s), so the ledger's answer and the person's words are the record, named here and in run.json `relayedSecretChoices`
     for (const h of pause.values) secretAllow.hashes.add(h);
     secretAllowDirty = true;
-    if (rel) pendingChoices.relayedSecretChoices = [...(Array.isArray(resumeMeta.relayedSecretChoices) ? resumeMeta.relayedSecretChoices : []), { choice: 'continue', label: pause.label, stop: pause.stop, at: new Date().toISOString(), ...relayedFields(rel) }];
+    if (rel) pendingChoices.relayedSecretChoices = [...(Array.isArray(resumeMeta.relayedSecretChoices) ? resumeMeta.relayedSecretChoices : []), { choice: 'continue', label: pause.label, stop: pause.stop, phase: pause.phase, values: pause.values, at: new Date().toISOString(), ...relayedFields(rel) }];
     secretFinishArmed = finishState === 'finish' || finishState === 'finish_now';
     secretFinishAtOnce = finishState === 'finish_now';   // the recorded --finish-now: the ending it started goes on, still at once
     secretFinishRelayed = secretFinishArmed && recordedFinishRelayed(resumeMeta.secretFinish);
@@ -3727,12 +3939,17 @@ capsRaiseTargets = capsArmed.length && argv.includes('--raise-cap') ? [raiseCapI
   const bad = raiseFlagRefusal({ argv, resumeMeta, capsArmed, raiseCapId, stopCap: capsStopCap, capGateApplies, capsRaiseUnknownSentence, capsRaiseNameSentence });
   if (bad) { console.error(`${bad} Nothing was recorded, run or spent.`); process.exit(2); }
 }
+// Recover before rewriting the run for a new sitting. Use exactly the
+// inputs the cache will see, including the saved off-ladder round bound.
+if (resumeMeta?.rounds && !ladderEff) setRounds(config, resumeMeta.rounds);
+const cacheFingerprint = fingerprintInputs(rawTaskTextForCacheFingerprint, claudeRoute !== 'anthropic' ? { ...claudeRouting.unrouted, ...config, seats: claudeRouting.unrouted.seats, ...(claudeRouting.unrouted.preflight !== undefined ? { preflight: claudeRouting.unrouted.preflight } : {}), ...(claudeRouting.unrouted.prompt_cache !== undefined ? { prompt_cache: claudeRouting.unrouted.prompt_cache } : {}) } : config);      // a session route may drop `prompt_cache` (no seat is left that can use it): the fingerprint still reads the chain as written, so a mode change keeps every finished stage. The unrouted chain is spread FIRST so the keys keep the chain's own order (JSON.stringify is order-sensitive: a key put back at the end of the object hashes differently; found by test/session-caching.test.js SC-2 on the merged tree)
+const reviewProblem = () => reviewCompatibilityProblem(runDir, !!resumeMeta, cacheFingerprint);
 // S20 slice 2, control 1: the request. Every refusal a plain resume makes before the run folder and the lock has been passed, so the flag now RECORDS what the person asked and stops: one `route_requested` line in the gate ledger (the run lock taken for the instant of
 // the write, with the refusals re-run under it: src/run-controls.js requestRoute), exit 27, nothing run, nothing spent. It sits BEFORE the lock, the run.json rewrite and every refusal a resume makes after them (a changed task or context, exit 14; blocked artifacts, 9;
 // the cap gate): those belong to the resume that follows the handler's decision (Mini-C&C R307, A). It reaches no cap gate, setBudget, invoke or reservation: nothing below this block runs.
 if (argv.includes('--next-pass-layer-3')) {
   const wordsGiven = flag('person-words', null);   // R2-tty: given = the handler session relays the person's request (channel session); not given = the person at the terminal (askRoute reads the streams)
-  const res = askRoute(runDir, { personWords: wordsGiven === true ? '' : wordsGiven, stdin: process.stdin, stdout: process.stdout, ladder: ladderEff, config });
+  const res = askRoute(runDir, { personWords: wordsGiven === true ? '' : wordsGiven, stdin: process.stdin, stdout: process.stdout, ladder: ladderEff, config, reviewProblem });
   if (!res.ok && res.code === 'run_locked') { console.error(`\n${res.message}`); process.exit(EXIT_RUN_LOCKED); }
   if (!res.ok) { console.error(`--next-pass-layer-3: ${res.message} Nothing was recorded, run or spent.`); process.exit(2); }   // A-DRAFT
   console.log(`--next-pass-layer-3: pass ${res.pass}: a request to start the pass at layer 3 is recorded (request ${res.seq}). The run now waits for the handler's decision: council route-decide ${resumeRun} ${res.seq} --route --reason "..." (or --decline). Nothing was run and nothing was spent.`);   // A-DRAFT
@@ -3741,12 +3958,29 @@ if (argv.includes('--next-pass-layer-3')) {
 mkdirSync(runDir, { recursive: true });
 // One process per run folder, before any stage can spend: two resumes of the same run used
 // to both pay for every uncached stage, each under its own cap (audit finding 4).
+let runLease;
 try {
-  acquireRunLock(runDir);
+  runLease = acquireRunLock(runDir);
 } catch (err) {
   if (!(err instanceof RunLockedError)) throw err;
   console.error(`\n${err.message}`);
   process.exit(EXIT_RUN_LOCKED);
+}
+// Refuse before recovery, choices, budget records or even the new sitting's pid.
+const incompatibleReview = reviewProblem();
+if (incompatibleReview) { console.error(incompatibleReview); process.exit(2); }
+// Main runs can pause on a paid reply for a repair, even with no
+// external seats. Check before a request can leave this sitting.
+checkRecording(runDir, true);
+let recoveredStages;
+if (resumeMeta) {
+  if (!treeLineage && !budgetFinishNow && !budgetFinishOnly && !secretFinishAtOnce) {
+    registerSeatKeys(config);
+    const issue = reviewReplayProblem(runDir, new Set((config.seats.critics ?? []).map(seatKeyOf)), harnessVersion());
+    if (issue) { console.error(issue); process.exit(2); }
+  }
+  try { recoveredStages = recoverSubmissions(runDir, runLease, { fingerprint: cacheFingerprint, taskHash, contextHash }); }
+  catch (err) { console.error(err.message); process.exit(2); }
 }
 // 0.8.4 S16 (F; WORDING S16-w62f): --finish at a spending stop records the choice and ends here: before the privacy switch, the advice record, the pause settlement and every gate, so nothing but the entry in run.json is written and nothing is asked or run.
 if (budgetFinishOnly) {
@@ -3809,11 +4043,10 @@ if (resumeMeta && ladderEff && ladderRoundsTyped !== null) {
 // before the sentence went live never starts refusing its replayed replies). The flag, not the record on disk, is the authority (gate page section 11.2 path F).
 const envelopeFlag = resumeMeta ? resumeMeta.verdict_envelope === true : !!held('verdictEnvelopeSection');
 if (!resumeMeta) {
-  writeFileSync(join(runDir, 'run.json'), JSON.stringify({ ...(envelopeFlag ? { verdict_envelope: true } : {}), chain: chainNameEff, task: taskFile, cwd: work, label: labelEff, startedAt: runStartedAt, context: contextArg || null, contextHash, fromRun: fromRun ? resolve(fromRun) : null, draft: draftPath || null, ...(criteriaPath ? { criteriaFile: criteriaPath } : {}), rounds: roundsSetting(config), ...(capsArmed.length ? {} : { maxUsd }), taskHash, ...(ladderEff ? { ladder: ladderEff, ...(ladderRoundsTyped !== null ? { ladderRounds: ladderRoundsTyped } : {}) } : {}), pid: process.pid, rootSpanId, ...(treeLineage ? { tree: runTreeField(treeLineage) } : {}), ...(policyChecks ? { policyChecks } : {}), ...(signoffFlag ? { signoff: signoffFlag } : {}), ...(piiGateEff !== null ? { piiGate: { mode: piiGateEff, allow: piiAllowEff } } : {}), ...(claudeRoute !== 'anthropic' ? { claude_route: claudeRoute } : {}), ...(zeroRet.on ? { zero_retention: true } : {}), ...(personaFormDecision.record ? { persona_form: personaFormDecision.form } : {}), ...unfencedMeta, ...secretScanMeta }, null, 2));      // the route is recorded only when it is not the default; zero retention only when it is on: a direct run's run.json is what it always was
+  writeFileSync(join(runDir, 'run.json'), JSON.stringify({ ...(envelopeFlag ? { verdict_envelope: true } : {}), chain: chainNameEff, task: taskFile, cwd: work, label: labelEff, startedAt: runStartedAt, context: contextArg || null, contextHash, fromRun: fromRun ? resolve(fromRun) : null, draft: draftPath || null, ...(criteriaPath ? { criteriaFile: criteriaPath } : {}), rounds: roundsSetting(config), ...(capsArmed.length ? {} : { maxUsd }), taskHash, ...(ladderEff ? { ladder: ladderEff, ...(ladderRoundsTyped !== null ? { ladderRounds: ladderRoundsTyped } : {}) } : {}), pid: process.pid, rootSpanId, ...(treeLineage ? { tree: runTreeField(treeLineage) } : {}), ...(policyChecks ? { policyChecks } : {}), ...(signoffFlag ? { signoff: signoffFlag } : {}), ...(piiGateEff !== null ? { piiGate: { mode: piiGateEff, allow: piiAllowEff } } : {}), ...(claudeRoute !== 'anthropic' ? { claude_route: claudeRoute } : {}), ...(zeroRet.on ? { zero_retention: true } : {}), ...routeRecord(claudeRoute, zeroRet.on), ...personaRecord(personaFormDecision), ...unfencedMeta, ...secretScanMeta }, null, 2));      // the route is recorded only when it is not the default; zero retention only when it is on: a direct run's run.json is what it always was
 } else {
   if (resumeMeta.rounds && !ladderEff) {
     if (roundsTypedOffLadder !== null && roundsTypedOffLadder !== resumeMeta.rounds) console.error(roundsNotUsedLine(roundsTypedOffLadder, resumeMeta.rounds));   // A-DRAFT (LAD-R4)
-    setRounds(config, resumeMeta.rounds);
   }   // a ladder run reads no round count of the chain's: its bound is run.json `ladderRounds`
   // v5 item 2: pid is rewritten on every resume - a resumed run is a new process. label and
   // every other field carry forward unchanged via the spread. v6 item V6-2: rootSpanId is
@@ -3829,7 +4062,7 @@ if (!resumeMeta) {
   // only through flushChoices(), after the last refusal, so a refused command cannot weaken what the NEXT plain resume reads (a refused `--resume --allow-unfenced` used to leave the waiver behind for the next artifact gate). Only the pid and the span root
   // are written now (run_status needs the pid at once). A waiver saved earlier is replaced at the flush by the effective values, as before.
   const { allowUnfenced: _savedAllow, unfencedAllowList: _savedList, ...resumeRest } = resumeMeta;
-  const typedSettings = { ...(ladderTyped ? { ladder: ladderTyped } : {}), ...(ladderRoundsBase !== null && ladderEff ? { ladderRounds: ladderRoundsBase } : {}), ...(ladderAdopted ? { ladder: ladderEff } : {}), ...(argv.includes('--max-usd') ? { maxUsd } : {}), ...(piiGateEff !== null ? { piiGate: { mode: piiGateEff, allow: piiAllowEff } } : {}), ...(policyChecks ? { policyChecks } : {}), ...(signoffFlag ? { signoff: signoffFlag } : {}), ...(claudeRoute !== recordedRouteOf(resumeMeta) ? { claude_route: claudeRoute } : {}), ...(zeroRet.changed ? { zero_retention: zeroRet.on } : {}), ...unfencedMeta, ...secretScanMeta };      // a route the person chose on this resume (an auto decision that differs was stopped above) is what the next sitting reads
+  const typedSettings = { ...(ladderTyped ? { ladder: ladderTyped } : {}), ...(ladderRoundsBase !== null && ladderEff ? { ladderRounds: ladderRoundsBase } : {}), ...(ladderAdopted ? { ladder: ladderEff } : {}), ...(argv.includes('--max-usd') ? { maxUsd } : {}), ...(piiGateEff !== null ? { piiGate: { mode: piiGateEff, allow: piiAllowEff } } : {}), ...(policyChecks ? { policyChecks } : {}), ...(signoffFlag ? { signoff: signoffFlag } : {}), ...(claudeRoute !== recordedRouteOf(resumeMeta) ? { claude_route: claudeRoute } : {}), ...(zeroRet.changed ? { zero_retention: zeroRet.on } : {}), ...routeRecord(claudeRoute, zeroRet.on, resumeMeta), ...unfencedMeta, ...secretScanMeta };      // a route the person chose on this resume (an auto decision that differs was stopped above) is what the next sitting reads
   pendingSettings.set = typedSettings; pendingSettings.drop = ['allowUnfenced', 'unfencedAllowList'];
   if (ladderAdopted) flushNotes.push(`This chain runs the ladder from its key (layer-1 blocks of ${ladderKey.block}, ${ladderKey.visits} layer-2 visits), and this run was saved without one: it runs the ladder from here, and run.json now says so.`);   // A-DRAFT (LAD-R3), printed once it IS recorded (flushChoices)
   const savedOnDisk = { ...resumeMeta };
@@ -3872,7 +4105,6 @@ if (resumeMeta) {
 // Both are written as each stage completes, so a resume replays them.
 const unverifiedReplays = [];
 // The Claude route is not part of the fingerprint: a stage written on one route is fresh on the other (the run replays it at no cost; the route is the person's to change, src/resolve-run.js). The fingerprint is made from the chain resolved WITHOUT the route.
-const cacheFingerprint = fingerprintInputs(rawTaskTextForCacheFingerprint, claudeRoute !== 'anthropic' ? { ...claudeRouting.unrouted, ...config, seats: claudeRouting.unrouted.seats, ...(claudeRouting.unrouted.preflight !== undefined ? { preflight: claudeRouting.unrouted.preflight } : {}), ...(claudeRouting.unrouted.prompt_cache !== undefined ? { prompt_cache: claudeRouting.unrouted.prompt_cache } : {}) } : config);      // a session route may drop `prompt_cache` (no seat is left that can use it): the fingerprint still reads the chain as written, so a mode change keeps every finished stage. The unrouted chain is spread FIRST so the keys keep the chain's own order (JSON.stringify is order-sensitive: a key put back at the end of the object hashes differently; found by test/session-caching.test.js SC-2 on the merged tree)
 mainRerun = { fingerprint: cacheFingerprint, ladderAdopted };
 // A resume after the chain or the task changed, on a chain with no gate (free seats or sessions of yours): the paid chain's limit screen says what the change does to the finished steps; here ONE line says it, before the first step is asked again.
 let staleNotice = null;   // printed once the log exists (below), so it is in run.log: a handler over MCP reads run.log and run_status's key lines
@@ -3895,7 +4127,7 @@ function stageLogged(label) {
 }
 setEnvelopeStore(fileEnvelopeStore(runDir)); // E3b: the per-call reply-identity records live beside the stage files
 setEnvelopeInForce(envelopeFlag);
-setCache(makeStageCache({ dir: runDir, fingerprint: cacheFingerprint, unverified: unverifiedReplays, wording: { sitting: () => sittingNo } })); // the cache object lives in src/stage-cache.js (one copy for the main run and both side runs)
+setCache(makeStageCache({ dir: runDir, lease: runLease, recoveredStages, reviewStarted: !!resumeMeta, fingerprint: cacheFingerprint, unverified: unverifiedReplays, wording: { sitting: () => sittingNo, now: () => wordingNow } })); // the cache object lives in src/stage-cache.js (one copy for the main run and both side runs)
 setRepairPauses(true); // 2 Nov 2026: the main run can be resumed in its own folder, so a near-JSON reply pauses for a repair (the side runs do not set this)
 // Money path #4: charges that are not stages go to disk too, so --spend and a resume count them.
 setChargeHook(c => recordLostCharge(runDir, c.label, c));
@@ -3905,9 +4137,15 @@ setChargeHook(c => recordLostCharge(runDir, c.label, c));
 // refusal that needs no money (the chain, the keys, an unpriced seat, the policy, the scans) and before the first reservation and the first provider call.
 // Unit 4b2: under the per-provider caps (capsArmed) the one run-wide gate gives way to one gate per cap, below. (capGateApplies, capsStopCap, capsRaiseTargets and the refusal of the raise flags moved up, before the run folder
 // and the lock: S20 slice 1, H2-i.)
+// The choice belongs to the main run. Pass it into both kinds of
+// limit screen while it is in scope. Side commands have no such choice.
+const finishNote = budgetFinishArmed ? spendFinishNote(budgetFinishArmed.label)
+  : (budgetFinishContinued || budgetContinue) ? spendFinishContinuedNote
+  : budgetFinishWithdrawn ? spendFinishWithdrawnNote
+  : budgetFinishUnrecorded ? spendFinishUnrecordedNote(budgetFinishUnrecorded) : null;
 if (capGateApplies) {
   maxUsdEff = await capGateOrExit({
-    runDir, runId, resume: Boolean(resumeMeta), config, fromRun, subject: { chain: chainNameEff, task: taskPathEff }, routeLine: routeLines(claudeRouting)[0] ?? null, typedReads: ladderTypedReads(roundChoices),
+    runDir, runId, finishNote, resume: Boolean(resumeMeta), config: quoteConfig, selectedLadder: ladderEff, fromRun, subject: { chain: chainNameEff, task: taskPathEff }, routeLine: routeLines(claudeRouting)[0] ?? null, typedReads: ladderTypedReads(roundChoices),
     scopeBaseOf: () => ({
       taskSha256: sha256Hex(rawTaskTextForCacheFingerprint), contextSha256: contextHash ? sha256Hex(contextHash) : null, chainSha256: sha256Hex(readFileSync(configPath)),
       policySha256: existsSync(join(resumeMeta?.cwd || work, 'policy.json')) ? sha256Hex(readFileSync(join(resumeMeta?.cwd || work, 'policy.json'))) : null, sensitivityFloor: null, piiMode: piiGateEff,
@@ -3939,7 +4177,7 @@ if (capsArmed.length && !budgetFinishNow) {
   const pending = [];
   for (const id of capsArmed) {
     const usd = await capGateOrExit({
-      runDir, runId, resume: false, config, fromRun, subject: { chain: chainNameEff, task: taskPathEff }, capName: id, onPending: p => pending.push(p), routeLine: routeLines(claudeRouting)[0] ?? null, typedReads: ladderTypedReads(roundChoices),
+      runDir, runId, finishNote, resume: false, config: quoteConfig, selectedLadder: ladderEff, fromRun, subject: { chain: chainNameEff, task: taskPathEff }, capName: id, onPending: p => pending.push(p), routeLine: routeLines(claudeRouting)[0] ?? null, typedReads: ladderTypedReads(roundChoices),
       scopeBaseOf: () => ({
         taskSha256: sha256Hex(rawTaskTextForCacheFingerprint), contextSha256: contextHash ? sha256Hex(contextHash) : null, chainSha256: sha256Hex(readFileSync(configPath)),
         policySha256: existsSync(join(resumeMeta?.cwd || work, 'policy.json')) ? sha256Hex(readFileSync(join(resumeMeta?.cwd || work, 'policy.json'))) : null, sensitivityFloor: null, piiMode: piiGateEff,
@@ -3967,19 +4205,11 @@ if (capsArmed.length && budgetFinishNow) maxUsdEff = null;   // under the caps t
 setBudgetOrExit(maxUsdEff);
 // Unit 4b2: under the caps the run total carries no ceiling (setBudget(null) above) and each cap its own bucket, armed last before anything is counted or sent.
 if (capsArmed.length) { try { setCapBudgets(capsLimits); } catch (e) { console.error(`The spending caps could not be set up (${e.message}). Nothing was started.`); process.exit(2); } }   // A-DRAFT
-// Money path #2: what earlier sittings spent on stages that were later superseded still counts.
-const earlierSupersededUsd = supersededSpendOf(runDir);
-if (capsArmed.length) { for (const r of supersededStagesOf(runDir)) countEarlierSpend(r.usd, r.capName); } else countEarlierSpend(earlierSupersededUsd);   // unit 4c1: each in the cap it billed through (a record without one: the run total only)
-// 0.8.2 item 8b: calls an earlier sitting reserved and never settled (the process ended while they were in flight) stay charged at their worst case, so a resume cannot lap the cap; this sitting writes its own
-// reservations before it sends (src/spend-reservations.js).
-const earlierUnsettled = unsettledReservations(runDir);
+// Every earlier payment counts before the next admission, including
+// stages a resumed path will reach later or skip. The open holds below
+// remain in the journal and are never reconciled by replaying a file.
+const { superseded: earlierSupersededUsd, pending: earlierUnsettled } = armEarlierPayments(runDir);
 const earlierUnsettledUsd = earlierUnsettled.reduce((n, r) => n + r.usd, 0);
-if (capsArmed.length) { for (const r of earlierUnsettled) countEarlierSpend(r.usd, r.capName); } else countEarlierSpend(earlierUnsettledUsd);   // unit 4c1: per cap, at their worst case
-// 0.8.4 unit 6 (D11; H-U6-e): a call an earlier sitting SETTLED whose usage file was never written (the process ended between the settle line and the file) was paid for and is in no file; `--spend` and the reports count it (src/counted-spend.js),
-// so the resume's budget does too, in the cap its reserved line names. Its stage is asked again, so without this a resume could spend past the cap by that call.
-const earlierSettledNoFile = settledWithoutFileOf(runDir);
-if (capsArmed.length) { for (const r of earlierSettledNoFile) countEarlierSpend(r.usd, r.capName); } else countEarlierSpend(earlierSettledNoFile.reduce((n, r) => n + r.usd, 0));
-setReservationSink(openReservations(runDir));
 
 const logPath = join(runDir, 'run.log');
 const log = (...parts) => {
@@ -4017,8 +4247,8 @@ if (treeLineage && piiWarnFindings.length) {
   appendFileSync(join(runDir, 'WARNINGS.md'), piiWarningLines(piiWarnFindings).filter(l => !haveWarnedPii.includes(l)).join(''));
 }
 if (!resumeMeta && maxUsdEff !== null) {
-  const worstCase = estimateChainRows(config, { fromRun, typedReads: ladderTypedReads(roundChoices) }).reduce((sum, r) => sum + r.usd, 0);
-  const mostCase = estimateChainRows(config, { fromRun, maximum: true, typedReads: ladderTypedReads(roundChoices) }).reduce((sum, r) => sum + r.usd, 0);
+  const worstCase = estimateChainRows(quoteConfig, { fromRun, typedReads: ladderTypedReads(roundChoices) }).reduce((sum, r) => sum + r.usd, 0);
+  const mostCase = estimateChainRows(quoteConfig, { fromRun, maximum: true, typedReads: ladderTypedReads(roundChoices) }).reduce((sum, r) => sum + r.usd, 0);
   if (worstCase > maxUsdEff) log(`note:  this chain's expected cost is ${formatUsd(worstCase)} (upper estimate ${formatUsd(mostCase)}), above the ${formatUsd(maxUsdEff)} cap. If it gets that far it stops before the stage that would cross it, keeps what it has, and resumes with a higher ${chainIsPaid(config) ? 'limit that a person types' : '--max-usd'}.`);
   else if (mostCase > maxUsdEff) log(`note:  this chain's expected cost is ${formatUsd(worstCase)}, within the ${formatUsd(maxUsdEff)} cap, but its upper estimate is ${formatUsd(mostCase)}: a run in which every call writes its seat's whole output allowance stops at the cap before the call that, by THC's estimate, would cross it, keeps what it has, and resumes with a higher --max-usd.`);
 }
@@ -4123,7 +4353,10 @@ if (secretFinishOnly) {
 // 0.8.4 T14 (CA2/D17): `sittingNo` = this sitting's number and `wordingNow` = the code running, both set ONLY when the stamp was really written; they are what every stage record's `writtenBy` is made from and what arms the chain's ledger. A sitting
 // whose stamp failed leaves both null: its stages carry no `writtenBy` (a later sitting reads them as unstamped) and the ledger stays off, so the cache behaves exactly as before (fail closed).
 let sittingNo = null, wordingNow = null;
-const writtenByNow = text => writtenByRecord({ now: wordingNow, sitting: sittingNo, text });
+const writtenByNow = text => {
+  const stamp = writtenByRecord({ now: wordingNow, sitting: sittingNo, text });
+  return stamp && zeroRet.on ? { ...stamp, zero_retention: true } : stamp;
+};
 function stampSitting() {
   try {
     const onDisk = JSON.parse(readFileSync(join(runDir, 'run.json'), 'utf8'));
@@ -4382,10 +4615,7 @@ if (treeLineage) {
     // M4 FIX (C&C): the inputs the run actually reads, as resolved above (absolute), so a member whose registration names a bundle is refused unless they are the bundle's own files
     const start = memberStart({ runDir, runId, lineage: treeLineage, purpose: 'run', capAskedUsd: maxUsdEff, chainPath: configPath, inputs: { task: taskFile, criteria: criteriaPath, context: contextArg || null }, piiGate: piiGateEff, piiAllow: piiAllowEff, allowSecretShaped: allowSecretShapedEff, ceiling: chainIsPaid(config) ? readUsdCeiling() : null, work });
     setBudgetOrExit(start.capUsd);
-    countEarlierSpend(earlierSupersededUsd);
-    countEarlierSpend(earlierUnsettledUsd);
-    countEarlierSpend(earlierSettledNoFile.reduce((n, r) => n + r.usd, 0));   // 0.8.4 item 9a: setBudget above started the counters again, so the settled-without-file seed of the main resume (earlierSettledNoFile) is counted again, as the two lines before it are
-    setReservationSink(openReservations(runDir, { mirror: start.mirror }));
+    armEarlierPayments(runDir, { mirror: start.mirror });
     log(`  tree member ${treeLineage.node} (tree ${treeLineage.treeId}): held to ${formatUsd(start.capUsd)} (asked ${formatUsd(maxUsdEff)}, lifetime cap ${formatUsd(start.lifetimeCapUsd)}).`);
     installMemberEndHook({ runDir, runId, lineage: treeLineage, claim: start.claim });
   } catch (err) { exitOnMemberRefusal(err); }
@@ -4473,6 +4703,7 @@ try {
       // replayed row gets back the stamp its own usage.json holds; a session seat's answer, replayed here, is stamped from the note its pause wrote (and the stamp is kept in its usage.json when it has one).
       stampRow(s, config, { dir: runDir, write: writeFileAtomic });
       if (s.cached) {
+        if (recoveredStages?.has(s.label) && s.provider !== 'external') recordRepairUse(runDir, runLease, s);
         // Pre-release cache audit #1: a trusted hit gets the hash of the prompt it was just matched
         // against written back, so an entry cached before prompt hashes existed is checked properly
         // from the next resume on.
@@ -4745,8 +4976,10 @@ ${memberStopContinue(memberNotice, 'truncated')}` : `To continue: raise that sea
         const how = memberNotice
           ? `This stage belongs to a recursive-councils tree member (${memberWho(memberNotice, p.label)}). Write the repaired reply to \`${join(runDir, `${p.label}.md.partial`)}\`, rename it to \`${join(runDir, `${p.label}.md`)}\` when it is complete (never write it in place), and run, in a terminal:\n\n    ${memberResumeCommand(memberNotice, councilCommand())}\n\n`
           : `Write the repaired reply to \`${join(runDir, `${p.label}.md.partial`)}\`, rename it to \`${join(runDir, `${p.label}.md`)}\` when it is complete (the run resumes as soon as that name exists, so never write it in place), and run:\n\n    ${councilCommand()} --resume runs/${runId}\n\n`;
+        const tableHow = p.repair.kind === 'table_rows' && !tableOptions(p.repair.original, p.repair).expand.length
+          ? how.replace('Write the repaired reply', 'Write the original unchanged') : how;
         writeFileSync(need, withIntegrityFooter(p.repair.kind === 'table_rows'
-          ? tableRepairNeedsBody({ label: p.label, askedFor: p.askedFor, original: p.repair.original, refusal: p.repair.refusal, how, criteria: p.repair.criteria ?? [], rows: p.repair.rows ?? [] })
+          ? tableRepairNeedsBody({ label: p.label, askedFor: p.askedFor, original: p.repair.original, refusal: p.repair.refusal, how: tableHow, criteria: p.repair.criteria ?? [], rows: p.repair.rows ?? [] })
           : p.repair.kind === 'id_slip'   // 4 Nov 2026 (unit 8): an objection id one character off
           ? idSlipRepairNeedsBody({ label: p.label, askedFor: p.askedFor, original: p.repair.original, refusal: p.repair.refusal, how, slips: p.repair.slips ?? [], shown: p.repair.shown ?? [] })
           : repairNeedsBody({ label: p.label, askedFor: p.askedFor, original: p.repair.original, refusal: p.repair.refusal, how, system: p.repair.shownSystem ?? p.system, ...(p.repair.shownSystem ? { systemWhere: held('repairFormatWhereOrder')?.() ?? null } : {}) })));
@@ -4763,7 +4996,7 @@ ${memberStopContinue(memberNotice, 'truncated')}` : `To continue: raise that sea
     }
     if (pauses.length === 1 && err.repair) {
       log(err.repair.kind === 'table_rows'   // 3 Nov 2026: a table pause says what it is (A-DRAFT); the NEEDS file holds the request
-        ? `\nPAUSED: stage "${err.label}" got a sign-off table whose rows could not be matched to the criteria; it needs a repair (only a row's criterion text may change).`
+        ? `\nPAUSED: stage "${err.label}" got a sign-off table whose rows could not be matched to the criteria. Keep an ambiguous label unchanged.`
         : err.repair.kind === 'id_slip'   // 4 Nov 2026 (unit 8, A-DRAFT)
         ? `\nPAUSED: stage "${err.label}" got a reply that names an objection id one character off; it needs a repair (only that id may change).`
         : `\nPAUSED: stage "${err.label}" got a reply that is almost JSON; it needs a repair (no word changed).`);
@@ -4814,7 +5047,7 @@ ${memberStopContinue(memberNotice, 'truncated')}` : `To continue: raise that sea
       writeFileSync(join(runDir, 'STOPPED-budget.json'), JSON.stringify({
         stoppedAt: err.label, seat: err.seat, spentUsd: runSpent, capName: err.capName, capUsd: err.cap, capSpentUsd: capSpent, ...(capAssumed > 0 ? { capAssumedUsd: capAssumed } : {}),
         projectedStageUsd: err.projected, gateStageUsd: err.gate, ...assumedAtWorstCase(state), ...(err.phase ? { phase: err.phase } : {}),
-        note: err.retryRefused ? 'Stopped before the retry of the stage above was sent: its first attempt was paid for and is counted.' : 'Stopped before the stage above was paid for.',
+        ...stoppedRetryFields(err, err.retryRefused ? 'Stopped before the retry of the stage above was sent: its first attempt was paid for and is counted.' : 'Stopped before the stage above was paid for.'),
       }, null, 2));
       let capPartial = false;
       if (err.partial) {
@@ -4826,7 +5059,7 @@ ${memberStopContinue(memberNotice, 'truncated')}` : `To continue: raise that sea
       // text goes through memberStopContinue like every other STOPPED-*.md writer (test/tree-member-stops.test.js), so the branch cannot ship a bare --resume.
       writeFileSync(join(runDir, 'STOPPED-budget.md'), `# Run stopped: the ${err.capName} spend cap reached
 
-${err.retryRefused ? `This run stopped **inside** stage \`${err.label}\` (${err.seat}): its first attempt was paid for and is counted,
+${err.priorAttemptCounted ? countedRetryText(err) : err.retryRefused ? `This run stopped **inside** stage \`${err.label}\` (${err.seat}): its first attempt was paid for and is counted,
 and the retry at a bigger cap was not sent.` : `This run stopped **before** stage \`${err.label}\` (${err.seat}) was called, so that stage was
 never paid for.`}
 
@@ -4856,7 +5089,7 @@ Typed by the person at a terminal:
 
     ${councilCommand()} --resume runs/${runId}
 ${finishNowScreen({ command: councilCommand(), runId, phase: err.phase, hasHandoff: Boolean(config.handoff) })}`}`);
-      log(err.retryRefused ? `\nSTOPPED: the ${err.capName} spend cap reached before the retry of stage "${err.label}".` : `\nSTOPPED: stage "${err.label}" would pass the ${err.capName} spend cap, so it was not called.`);   // A-DRAFT
+      log(err.retryRefused || err.priorAttemptCounted ? `\nSTOPPED: the ${err.capName} spend cap reached before the retry of stage "${err.label}".` : `\nSTOPPED: stage "${err.label}" would pass the ${err.capName} spend cap, so it was not called.`);   // A-DRAFT
       log(`  spent:   ${formatUsd(capSpent)} through ${err.capName}, of its ${formatUsd(err.cap)} cap`);
       log(`  stage:   ${err.seat} could cost up to ${formatUsd(err.projected)}`);
       log(`  detail:  ${join(runDir, 'STOPPED-budget.md')}`);
@@ -4879,7 +5112,7 @@ ${finishNowScreen({ command: councilCommand(), runId, phase: err.phase, hasHando
       gateStageUsd: err.gate,
       ...assumedAtWorstCase(state),
       ...(err.phase ? { phase: err.phase } : {}),   // 0.8.4 S16 (F): before | loop | after the review rounds
-      note: err.retryRefused ? 'Stopped before the retry of the stage above was sent: its first attempt was paid for and is counted. On resume this stage starts over; completed stages are on disk and replay for free.' : 'Stopped before the stage above was paid for. Completed stages are on disk and replay for free on resume.',
+      ...stoppedRetryFields(err, err.retryRefused ? 'Stopped before the retry of the stage above was sent: its first attempt was paid for and is counted. On resume this stage starts over; completed stages are on disk and replay for free.' : 'Stopped before the stage above was paid for. Completed stages are on disk and replay for free on resume.'),
     }, null, 2));
     // report-partial.json (0.7.7): the run so far as data, in report.json's shape plus partial: true,
     // so a run capped after many rounds can be read without rebuilding it from its stage files. Its
@@ -4900,7 +5133,7 @@ ${finishNowScreen({ command: councilCommand(), runId, phase: err.phase, hasHando
     }
     writeFileSync(join(runDir, 'STOPPED-budget.md'), `# Run stopped: per-run spend cap reached
 
-${err.retryRefused ? `This run stopped **inside** stage \`${err.label}\` (${err.seat}): its first attempt was paid for and is counted,
+${err.priorAttemptCounted ? countedRetryText(err) : err.retryRefused ? `This run stopped **inside** stage \`${err.label}\` (${err.seat}): its first attempt was paid for and is counted,
 and its retry (the same stage with a bigger allowance for the call) was not sent: the run's spending limit would not cover it.` : `This run stopped **before** stage \`${err.label}\` (${err.seat}) was called, so that stage was
 never paid for.`}
 
@@ -4922,7 +5155,7 @@ Every completed stage is on disk and replays for free, so resuming only pays for
 
 ${budgetStopContinue(err, state, runId, config)}
 ${finishNowScreen({ command: councilCommand(), runId, phase: err.phase, hasHandoff: Boolean(config.handoff) })}`}`);
-    log(err.retryRefused ? `\nSTOPPED: per-run spend cap reached before the retry of stage "${err.label}".` : `\nSTOPPED: per-run spend cap reached before stage "${err.label}".`);
+    log(err.retryRefused || err.priorAttemptCounted ? `\nSTOPPED: per-run spend cap reached before the retry of stage "${err.label}".` : `\nSTOPPED: per-run spend cap reached before stage "${err.label}".`);
     log(`  spent:   ${spentWords(err, state)} of ${formatUsd(err.cap)} ceiling`);
     log(`  stage:   ${err.seat} could cost up to ${formatUsd(err.projected)}`);
     log(`  detail:  ${join(runDir, 'STOPPED-budget.md')}`);
@@ -5008,19 +5241,7 @@ try {
   const planBody = bodyOfDelivered(result.deliverable, result.deliveredText);
   if (planBody.body !== undefined) { const sc = splitContractOf({ text: planBody.body, criteriaIds: criterionIds(result.criteria) }); if (sc) result.splitContract = sc; }
 } catch (e) { log(`  split_contract: not recorded (${e?.message || e})`); }
-// 0.8.4 D15 / D33 (plan A l.22): the two information checks of the plan's own body (src/plan-checks.js): their findings go to WARNINGS.md and to the additive report.json field `plan_checks`. Asked for by lane A's words (null while they are unrecorded: nothing is written).
-// The body is read through gapPlanOf (no second reader of the delivered file). A defect in a report-only field must never lose a finished run's report, so a failure here leaves the field and the lines out. Never changes `passed`, the exit code or any text.
-try {
-  const planChecks = planChecksOf({ plan: gapPlanOf(result.deliverable, result.deliveredText), task: rawTaskTextForCacheFingerprint, excerpts: excerptIdSetsOf(liveExcerpts(readExcerpts(runDir).entries)), disputePassRan: result.dispute?.ran === true });
-  if (planChecks) {
-    result.planChecks = planChecks;
-    const lines = planCheckLines(planChecks);
-    if (lines.length) {
-      if (!existsSync(join(runDir, 'WARNINGS.md'))) writeFileSync(join(runDir, 'WARNINGS.md'), '# Warnings\n\n');
-      appendFileSync(join(runDir, 'WARNINGS.md'), lines.join(''));
-    }
-  }
-} catch (e) { log(`  plan_checks: not recorded (${e?.message || e})`); }
+recordPlanChecks(runDir, { result, task: rawTaskTextForCacheFingerprint, withExcerpts: true, log });
 if (result.proposalPool?.length && result.proposalPool.length > result.proposals.length) {
   writeFileSync(join(runDir, 'proposals-pool.md'), `# Every proposal every lab wrote (${result.proposalPool.length}); "kept" ones went to the builder\n\n` + result.proposalPool.map(p =>
     `## ${p.kept ? 'KEPT' : 'dropped'} - ${p.lab}/${p.model}, attempt ${p.attempt}\n**Title:** ${p.title}\n**Serves:** ${p.serves}\n**What:** ${p.what}\n**Why:** ${p.why}\n**How:** ${p.how}\n**Acceptance test:** ${p.acceptance_test}`).join('\n\n'));
@@ -5148,8 +5369,7 @@ if (result.signoff) {
     : earlyFinishWords(result) ? 'finished early by the session, NOT agreement (the overseer layer said to finish; see report.json stop)' : result.escalated_signoff?.ladder ? `ladder sign-off: the top layer signed off in pass ${result.escalated_signoff.pass}; ${result.escalated_signoff.below.length === 1 ? 'layer' : 'layers'} ${result.escalated_signoff.below.join(', ')} ${result.escalated_signoff.below.length === 1 ? 'was' : 'were'} not asked in that pass, NOT agreement of the whole panel (see report.json escalated_signoff)` : result.escalated_signoff?.requested ? `top-layer sign-off: the top layer signed off on a pass that was asked to start at layer ${result.escalated_signoff.layer}; ${result.escalated_signoff.below.length === 1 ? 'layer' : 'layers'} ${result.escalated_signoff.below.join(', ')} ${result.escalated_signoff.below.length === 1 ? 'was' : 'were'} not asked in that pass, NOT agreement of the whole panel (see report.json escalated_signoff)` : result.escalated_signoff ? `escalated sign-off: the top layer signed off ${result.escalated_signoff.below.length ? (escalationTriggersOf(result.escalations).layer2_bound ? `after ${escalationCauseWords(result.escalations)} (${result.escalated_signoff.below.length === 1 ? 'layer' : 'layers'} ${result.escalated_signoff.below.join(', ')} ${result.escalated_signoff.below.length === 1 ? 'was' : 'were'} passed over)` : `after ${escalationCauseWords(result.escalations)} from layer ${result.escalated_signoff.below.join(', ')}`) : 'while a judge still raised objections an earlier ruling had closed'}, NOT agreement of the whole panel (see report.json escalations)` : finishedAtStopWords(result) ? (nothingStandsAtEnd(result) ? `stopped without agreement; ${finishedAtStopWords(result)} (see report.json)` : `stopped with open failures; ${finishedAtStopWords(result)} (see report.json)`) : (nothingStandsAtEnd(result) ? 'stopped without agreement (see report.json)' : 'stopped with open failures (see report.json)')}`);   // the escalated words: stall escalation, A-DRAFT; 0.8.4 L3, A-DRAFT: a stop the person finished says the top layer did not sign off A-DRAFT (0.8.4 round 1, A7-3: the first of the two `stopped ...` texts is the run finished at once with no objection open).
 }
 if (result.finalRead?.ran) log(finalReadSummaryLine(result.finalRead));   // unit D, A-DRAFT: the handler acts on the terminal, so the closing statement is in the summary too
-const closedAtEnd = new Set((Array.isArray(result.dispute?.open_objections) ? result.dispute.open_objections : []).filter(o => o.closed_by === 'final_read').map(o => o.id));   // 0.8.4 S8 c3: the closing read closed these; the summary lists what still stands
-const openForReview = (result.lastCritique?.failures || []).filter(f => !(f.id && closedAtEnd.has(f.id)));
+const openForReview = openForHumanReview(result);
 if ((!result.passed || !agreedOf(result)) && openForReview.length) {
   log(`open:     ${openForReview.length} objection(s) for human review - the labs can be wrong, read the draft before acting on these`);
   for (const f of openForReview) log(`  - ${f.lab ? `${f.lab}: ` : ''}${f.problem || f.criterion}`);

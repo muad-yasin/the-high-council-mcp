@@ -92,7 +92,11 @@ test('a recorded settlement whose usd differs from its usage file\'s blocks (C10
   writeFileSync(join(c.dir, 'build.usage.json'), JSON.stringify({ provider: 'openrouter', usage: {}, usd: 0.7, reservationId: 'r1' }));      // the file says 0.70, the settlement 0.60
   const g = gateTree(c.t.rootDir);
   assert.equal(g.ok, false);
-  assert.deepEqual(codes(g), ['settlement_without_evidence']);
+  // A contradictory receipt is unresolved even if the person accepts
+  // the keyed settlement. A missing file alone remains a separate case.
+  assert.deepEqual(codes(g), ['usage_unreadable', 'settlement_without_evidence']);
+  assert.deepEqual(g.problems[0].keys, []);
+  assert.deepEqual(g.problems[1].keys, [c.key]);
   const r = g.reservations[0];
   assert.deepEqual([r.row, r.settledAccepted], [5, false]);
   assert.equal(cents(r.addedUsd), 0.3, 'worst case 1.00 minus what the usage file already counts (0.70)');
@@ -242,7 +246,10 @@ test('PIN (the one pin of the mock-budget figures; re-recorded with prompt-pin a
   // longer split-writer note is system text of every tree member's builder and reviser calls, so the chain's upper estimate moves (the figures are computed, not rounded: the pin holds them as computed).
   // CHANGED ACCEPTED (0.8.4 base-reds fix, 10 Nov 2026; found stale by the box set of every lane, bisected on the box over 66 commits: tbfig-*/result.txt). OLD { 8.899000000000001, 46.120000000000005 } (the 0.8.3 release, d592758f). NEW { 9.157, 60.739000000000004 }. WHY, by the commits that moved it: the cheapest end and the upper estimate rose together by recorded or reworded sentences in src/roles.js (71858db6 and 55fe47cd, the critic reply object: 8.899 -> 9.015; 4b6b32c2 and e6e52510, the Council introduction and the wording fixes: -> 9.11; 197b0b69 and 0423fcf8, the reviewed texts ship: -> 9.157, upper 46.636); the upper estimate alone rose by +14.103 at 650a0c55 ("Re-asks and retries are checked at the expected cost of the call they repeat, and the upper estimate includes them": his 03 Nov 2026 picks, the printed upper figure adds a silent judge's re-asks and the automatic retries at their expected cost, "the figure is no longer a true maximum"). That commit regenerated the figures it touched but not this pin. The code is right; the pin was stale. The old bar is unchanged: the pin holds the chain's own dry-run figures as computed.
   // CHANGED ACCEPTED (0.8.4 apply, 11 Nov 2026; C&C released the re-pin). OLD { 9.157, 60.739000000000004 } (5b030bdf, 10 Nov 18:04). NEW { 9.688, 61.66799999999999 }. WHY, by the commits that moved it (box rows of one set per commit on the tip's ancestry; each step is the figure that tree's test printed as its "actual"): f60ebad2 (the reviewed wording applied: the chain's descriptions and the sentences the mock chain's calls carry) 9.157 -> 9.175 (+0.018) and 60.739 -> 60.777 (+0.038); dc60423a (the 112 held names recorded: the lead-ins, the rating demand, the go-up and return words) 9.175 -> 9.688 (+0.513) and 60.777 -> 61.668 (+0.891); the price table (310bddff) and the boundary fix-up (e1b83440: the mock chain has no cached seat) move it by 0. 0.018 + 0.513 = 0.531 and 0.038 + 0.891 = 0.929 are the whole move, nothing left over. The old bar is unchanged: the pin holds the chain's own dry-run figures as computed.
-  assert.deepEqual(mockBudgetFigures(), { cheapestUsd: 9.688, atMostUsd: 61.66799999999999 }, 'the chain\'s own dry-run figures stand in for pack B\'s');
+  // Numbered reviews add 55 priced input units per critique. The floor
+  // has one critique, the upper estimate two. Previous figures were
+  // 9.688 and 61.66799999999999. Pin the exact ordered sums again.
+  assert.deepEqual(mockBudgetFigures(), { cheapestUsd: 9.743, atMostUsd: 61.778000000000006 }, 'the chain\'s own dry-run figures stand in for pack B\'s');
 });
 
 test('grants: each proposed grant is min(atMost, available / k) in dependency order; a child under the chain\'s cheapest end is "not admitted: budget" and takes nothing; treeSpent + held never passes the cap (C3)', () => {

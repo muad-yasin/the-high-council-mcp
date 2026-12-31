@@ -126,7 +126,7 @@ export function mergeSeverity(a, b) {
 
 /** The ids that hold a layer's sign-off: rated 4 or above (re-tags applied) or carrying no readable tag, and not settled. Input order. Never throws: an untagged objection is held. */
 export function openAtIds(objections, changes = []) {
-  return (objections || []).filter(o => settleVerdict(effectiveSeverity(o, changes), o.state) === 'open').map(o => o.id);
+  return (objections || []).filter(o => o.holding === true || settleVerdict(effectiveSeverity(o, changes), o.state) === 'open').map(o => o.id);
 }
 
 /** The loud end record: what is still open at an end, what was swept, every valid re-tag, An untagged objection is open with severity null and band 'unreadable'. */
@@ -135,10 +135,10 @@ export function endRecord(objections, changes = []) {
   const open_at_end = []; const swept = [];
   for (const o of objections || []) {
     const v = effectiveSeverity(o, changes);
-    const row = { id: o.id, lab: o.lab, original: o.original !== undefined ? o.original : (severityOf(o).ok ? o.severity : null), severity: v, band: v === null ? 'unreadable' : bandOf(v), state: o.state, changes: validChanges(o.id, changes) };
+    const row = { id: o.id, lab: o.lab, original: o.original !== undefined ? o.original : (severityOf(o).ok ? o.severity : null), severity: v, band: v === null ? 'unreadable' : bandOf(v), state: o.state, ...(o.holding ? { holding: true } : {}), changes: validChanges(o.id, changes) };
     // 0.8.4 S17 (Q3, RU-S19-10, RT): an objection that was EVER rated 7 or above and that a re-tag put below 4 is not closed (N25: a fix or the raiser's withdrawal only): it stays in open_at_end, rated below 4. `ever_fix` is set by the ledger's own list (everRatedAtLeast); a caller that does not set it gets today's bucketing.
     const verdict = settleVerdict(v, o.state);
-    if (verdict === 'open' || (verdict === 'sweep' && o.ever_fix === true)) open_at_end.push(row); else if (verdict === 'sweep') swept.push(row);
+    if (o.holding || verdict === 'open' || (verdict === 'sweep' && o.ever_fix === true)) open_at_end.push(row); else if (verdict === 'sweep') swept.push(row);
   }
   return { lines: { ...SEVERITY_LINES }, open_at_end, swept, retags };
 }
@@ -152,9 +152,11 @@ export const ratingsRecorded = config => config?.signoff === 'unanimous' && Arra
  * (a downgrade is the self-unblocking case this rule exists for; an upgrade is a judge saying it is worse and being refused). Only the handler or layer 3 may change a tag (units 4+), never the raiser. */
 export function createSeverityRun() {
   const firstOf = new Map(); const overrides = []; const withdrawn = []; const retagRows = []; const retagRefused = []; let closed = null; let final = null;   // firstOf: { value: the raiser's first valid tag, pass, force?: the value a re-tag put in force }
+  let sustains = null;
   const key = (lab, id) => `${lab}\u0000${id}`;
   const listOf = failures => { const m = new Map(); for (const f of failures || []) { if (!f || typeof f !== 'object') continue; const k = key(f.lab, f.id); const had = firstOf.get(k); if (!m.has(k)) m.set(k, { id: f.id, lab: f.lab, severity: had ? (had.force ?? had.value) : f.severity, original: had ? had.value : (readSeverity(f.severity).ok ? f.severity : null), state: 'unresolved', ever_fix: api.everRatedAtLeast(f.lab, f.id) }); } return [...m.values()]; };   // the record reads the value IN FORCE (a re-tag included) and keeps the raiser's first valid tag as `original`
   const api = {
+    trackSustains(record) { sustains = record; },
     /** The tag in force for a verdict being READ: the first valid tag already committed for this objection, else the claimed one. No side effect (the verdict may still be thrown away: a cut-off reply, an incomplete table). */
     peek(lab, id, claimed) { const had = firstOf.get(key(lab, id)); return had ? (had.force ?? had.value) : claimed; },
     /** The value in force for an objection (a re-tag if one was applied, else the raiser's first valid tag), or null when none is known. */
@@ -168,12 +170,12 @@ export function createSeverityRun() {
       return seen.some(v => typeof v === 'number' && v >= floor);
     },
     /** Q12 / N25 (M1 S4): does an upper layer's OVERRULE close this objection on the record? Only when it is rated below 4 now and was never rated 7 to 10; an objection without a rating counts as 4 or above and stays open. */
-    closesOnOverrule(lab, id, pending = null) { const v = this.inForce(lab, id) ?? (readSeverity(pending).ok ? pending : null); return v !== null && v < 4 && !this.everRatedAtLeast(lab, id); },   // 0.8.4 S7b: `pending` = the rating a verdict of THIS pass claims for an id whose first tag is not committed yet (recordPanelRound commits after the whole layer loop); a committed value is never overridden, and an unreadable pending value (3.25, a string, null) counts as no rating, which is held (RT). No caller passes it before the in-call hook.
+    closesOnOverrule(lab, id, pending = null) { const v = this.inForce(lab, id) ?? (readSeverity(pending).ok ? pending : null); return !sustains?.blocks(lab, id) && v !== null && v < 4 && !this.everRatedAtLeast(lab, id); },   // 0.8.4 S7b: `pending` = the rating a verdict of THIS pass claims for an id whose first tag is not committed yet (recordPanelRound commits after the whole layer loop); a committed value is never overridden, and an unreadable pending value (3.25, a string, null) counts as no rating, which is held (RT). No caller passes it before the in-call hook.
     /** Q12 / N25 (M1 S4): the objections of one seat that a RE-TAG cleared: they stood at 4 or above (their first tag, or the value a re-tag changed from) and a re-tag put them below 4, and they were never rated 7 to 10. [{ id, pass, by }], oldest first; `by` is 'layer3' (applied when its pass settles: it counts from the NEXT pass) or 'handler' (applied at the top of its own pass: it counts from that pass). */
     clearedByRetag(lab) {
       const out = [];
       for (const id of [...new Set(retagRows.filter(r => r.lab === lab).map(r => r.id))]) {
-        if (id.startsWith('L-')) continue;   // 0.8.4 S18 (Q3 (a)): a late finding is not an objection and holds no sign-off: a re-tag below 4 clears nothing (T21ab: the check still names it)
+        if (id.startsWith('L-') || sustains?.wasHeld(lab, id)) continue;   // 0.8.4 S18 (Q3 (a)): a late finding is not an objection and holds no sign-off: a re-tag below 4 clears nothing (T21ab: the check still names it)
         const now = this.inForce(lab, id);
         if (typeof now !== 'number' || now >= 4 || this.everRatedAtLeast(lab, id)) continue;
         // the re-tag that CROSSED the line: it changed the value from 4 or above to below 4 (the latest such row; an objection re-tagged up and down again is judged by the row that put it below 4)
@@ -254,7 +256,7 @@ export function createSeverityRun() {
         const top = chosen ? chosen.to : Math.max(...group.map(a => a.to));
         let had = firstOf.get(key(lab, id)); if (!had) { had = { value: group[0].from, pass: 0 }; firstOf.set(key(lab, id), had); }
         had.force = top;
-        for (const a of group) retagRows.push({ id, lab, seat: a.seat, from: a.from, to: a.to, applied_to: top, by: 'layer3', pass, reason: a.reason, ...(chosen ? { picked_by: 'handler', pick_reason: String(chosen.reasons ?? '').trim().slice(0, 600) } : {}) });
+        for (const a of group) retagRows.push({ id, lab, seat: a.seat, from: a.from, to: a.to, applied_to: top, by: 'layer3', pass, reason: a.reason, ...(chosen?.resolution ? { resolution: chosen.resolution } : chosen ? { picked_by: 'handler', pick_reason: String(chosen.reasons ?? '').trim().slice(0, 600) } : {}) });
         applied.push({ id, lab, from: group[0].from, to: top });
       }
       return { applied, refused: retagRefused.filter(x => x.pass === pass) };
@@ -290,11 +292,14 @@ export function createSeverityRun() {
     /** The end of the run, reached: `failures` is the complete list (a not-agreed end: the dispute stage's openFailures; a passed end: the last pass's list, swept items only). */
     setFinal(pass, failures, passed, { nobodyHeard = false, unheard = [] } = {}) { final = { pass, list: listOf(failures), passed: passed === true, nobodyHeard: nobodyHeard === true, unheard: [...unheard] }; },
     snapshot() {
-      const src = final && !final.nobodyHeard ? final : closed; if (!src) return null;   // a last pass in which no reviewer was heard computed nothing: the last pass that was heard is reported instead, as NOT computed
-      const end = endRecord(src.list);
+      const src = final && !final.nobodyHeard ? final : closed ?? (sustains?.any() ? { pass: null, list: [] } : null); if (!src) return null;   // a last pass in which no reviewer was heard computed nothing: the last pass that was heard is reported instead, as NOT computed
+      const rows = sustains?.record() ?? [];
+      const list = rows.length ? listOf(sustains.include(src.list)).map(row =>
+        sustains.blocks(row.lab, row.id) ? { ...row, holding: true } : row) : src.list;
+      const end = endRecord(list);
       const retagCrossing = new Set([...new Set(retagRows.map(r => r.lab))].flatMap(lab => api.clearedByRetag(lab).map(c => `${lab}\u0000${c.id}\u0000${c.pass}`)));   // the re-tag row that put an objection below 4 (and it stayed there) is the route it cleared by
-      const invariant = src === final && final.passed && end.open_at_end.some(r => holdsSignOff(r.severity)) ? 'passed_with_open_objection' : undefined;   // 0.8.4 S17: a row once rated 7 or above and re-tagged below 4 is open but holds nothing (WORDING S17-w2)
-      return { computed: src === final, pass: src.pass, open: end.open_at_end, swept: end.swept, withdrawn: withdrawn.map(w => ({ ...w })), overrides: overrides.map(o => ({ ...o })), retags: retagRows.map(r => ({ ...r, ...(retagCrossing.has(`${r.lab}\u0000${r.id}\u0000${r.pass}`) ? { cleared_by: 'retag' } : {}) })), retags_refused: retagRefused.map(r => ({ ...r })), ...(src === final && final.unheard.length ? { unheard_at_end: [...final.unheard] } : {}), ...(invariant ? { invariant } : {}) };
+      const invariant = src === final && final.passed && end.open_at_end.some(r => r.holding || holdsSignOff(r.severity)) ? 'passed_with_open_objection' : undefined;   // 0.8.4 S17: a row once rated 7 or above and re-tagged below 4 is open but holds nothing (WORDING S17-w2)
+      return { ...(rows.length ? { sustains: rows } : {}), computed: src === final, pass: src.pass, open: end.open_at_end, swept: end.swept, withdrawn: withdrawn.map(w => ({ ...w })), overrides: overrides.map(o => ({ ...o })), retags: retagRows.map(r => ({ ...r, ...(retagCrossing.has(`${r.lab}\u0000${r.id}\u0000${r.pass}`) ? { cleared_by: 'retag' } : {}) })), retags_refused: retagRefused.map(r => ({ ...r })), ...(src === final && final.unheard.length ? { unheard_at_end: [...final.unheard] } : {}), ...(invariant ? { invariant } : {}) };
     },
   };
   return api;
@@ -316,6 +321,7 @@ function severityRecordOf(config, result) {
     lines: { ...SEVERITY_LINES }, computed: run.computed === true, as_of_pass: run.pass,
     ...(run.computed === true ? {} : { not_computed: 'the run stopped before the end of its last pass was reached: open_at_end lists the objections open as of the last pass that was computed, and as_of_pass names that pass' }),
     open_at_end: run.open, swept: run.swept, withdrawn: run.withdrawn, overrides: { by_direction: counts(run.overrides), rows: run.overrides },
+    ...(run.sustains?.length ? { sustains: run.sustains } : {}),
     ...(Array.isArray(run.unheard_at_end) && run.unheard_at_end.length ? { unheard_at_end: run.unheard_at_end } : {}),
     retags: Array.isArray(run.retags) ? run.retags : [], ...(Array.isArray(run.retags_refused) && run.retags_refused.length ? { retags_refused: run.retags_refused } : {}), ...(run.invariant ? { invariant: run.invariant } : {}),
   };

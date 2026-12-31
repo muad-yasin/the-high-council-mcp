@@ -4,9 +4,10 @@ import { spawn } from 'node:child_process';
 import { cli } from './round-stop-project.js';
 import { malformedProviderKeys } from './no-real-keys.js';
 
-export function session(cwd, calls, timeoutMs = 60_000) {
+export function session(cwd, calls, timeoutMs = 60_000, { observeExit = false } = {}) {
   return new Promise((done, fail) => {
-    const child = spawn(process.execPath, [cli, '--mcp'], { cwd, env: { PATH: process.env.PATH, HOME: cwd, ...malformedProviderKeys() } });
+    const args = observeExit ? ['--import', new URL('./observe-child-exit.js', import.meta.url).href, cli, '--mcp'] : [cli, '--mcp'];
+    const child = spawn(process.execPath, args, { cwd, env: { PATH: process.env.PATH, HOME: cwd, ...malformedProviderKeys() } });
     const answers = []; let buf = ''; let next = 0; let err = '';
     child.stderr.on('data', d => { err += d; });
     const timer = setTimeout(() => { child.kill(); fail(new Error(`timed out after ${answers.length} answers; stderr: ${err}`)); }, timeoutMs);

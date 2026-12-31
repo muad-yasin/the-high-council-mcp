@@ -11,6 +11,14 @@ import { withVerifyFirst } from './verify-first.js';
  * (`deliverable.md`, src/cli.js) once that proposed name is recorded in src/roles.js (T3.3 entry 8: held, `handoffPlanFileName`), else `PLAN.md` as it always was. `council handoff --from-run` (src/cli.js) passes this as `planFile` now;
  * the run's own handoff stage (src/chain.js) still passes `config.handoffPlanFile || 'PLAN.md'` and moves to this as its own unit, so the two say the same thing once the name is recorded.
  */
+// For a controlled selection the only plan input is the selected material.
+// Do not point the recipient back to the full recommendation or quoted notes.
+export function selectedPrompt(view) {
+  if (!view.construction || !view.ref?.selection || !view.draft) throw new Error('No approved work');
+  return handoffPrompt({ config: {}, request: view.work.join(', '), draft: view.draft,
+    planFile: 'HANDOFF.md', criteria: view.criteria });
+}
+
 export function handoffPlanFileOf(config) {
   if (config?.handoffPlanFile) return config.handoffPlanFile;
   const recorded = held('handoffPlanFileName')?.();

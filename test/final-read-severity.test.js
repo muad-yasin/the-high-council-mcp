@@ -155,3 +155,20 @@ test('dispute.open_objections: with the rating demand in force each open objecti
   assert.equal(off.length, 2);
   assert.ok(off.every(o => !('severity' in o)));
 });
+
+test('closing read keeps independent dissent and cannot sweep an unmatched FAILED row', async () => {
+  for (const rating of [HOLD, SWEEP]) {
+    const row = { criterion: 'C1', verdict: 'FAILED', evidence: 'Incomplete.' };
+    const { entries, calls } = await drive(layered(), [
+      reply([FAILURE(rating)], { criteria: [row] }), reply([], { meets: true }),
+    ]);
+    assert.equal(calls.length, 1);
+    const record = JSON.parse(JSON.stringify(agreed(...entries)));
+    assert.equal(finalReadBlocksAgreement(record), true);
+    assert.equal(finalReadObjected(record), rating === HOLD);
+    assert.deepEqual(entries[0].failures.map(x => [x.criterion, x.severity, !!x.open]), [['Scope', rating, rating === HOLD]]);
+  }
+  const exact = { criterion: 'C1', verdict: 'FAILED', evidence: 'Incomplete.' };
+  const { entries } = await drive(layered(), [reply([{ ...FAILURE(SWEEP), criterion: 'It is complete.' }], { criteria: [exact] })]);
+  assert.equal(finalReadBlocksAgreement(agreed(...entries)), false);
+});

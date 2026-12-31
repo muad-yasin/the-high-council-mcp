@@ -6,13 +6,13 @@
 // What the heuristics are, so the plan and the code cannot drift:
 //   - The "Verify first" section of a seat's handoff is a markdown heading that starts "Verify first" (any level, an optional number before it, anything after it) with the lines up to the next heading, or a line that starts with the label "Verify first:" with the lines that follow
 //     it up to a blank line or the next heading.
-//   - A marker is NAMED when the section's text, lower-cased, holds one of the marker's identifier-like tokens (a word of 5 characters or more with an underscore, a slash, a dot or a lower-to-upper case change, taken
-//     from the claim and from what the marker says would settle it), or the first 40 characters of the claim or of the settle-by text (8 or more, trailing punctuation dropped). A line "<claim> - none: no step rests on
-//     it" therefore names its claim. An empty section, or the empty-case line "Verify first: nothing - ...", names nothing.
+//   - Use a complete claim or settle-by phrase (8 or more characters), an identifier-like token or
+//     an existing F-number label. None may silently stand for a second marker. Check the content,
+//     omitting the heading and appended harness line. The empty case names nothing.
 import { held } from './held-roles.js';
 import { unverifiedMarkers } from './claim-markers.js';
 
-const norm = s => String(s ?? '').toLowerCase().replace(/[\s ]+/g, ' ').replace(/[`'"*]/g, '').trim();
+const norm = s => String(s ?? '').toLowerCase().replace(/[\s ]+/g, ' ').replace(/[`'"*’‘“”]/g, '').trim();
 const HEADING = /^\s{0,3}#{1,6}\s+/;
 const LABEL = /^\s*(?:[-*]\s*)?\**verify first\**\s*:/i;
 const HEAD_VF = /^\s{0,3}#{1,6}\s+(?:\d+(?:\.\d+)*[.)]?\s+)?\**verify first\b.*$/i;   // "## Verify first", "## 2. Verify first", "## Verify first (before any code)"
@@ -39,13 +39,44 @@ export function verifyFirstSection(handoff) {
 }
 
 const tokensOf = text => (String(text).match(/[A-Za-z_][\w./-]{3,}/g) || []).map(t => t.replace(/[.,;:/-]+$/, '')).filter(t => t.length >= 5 && /[_/.]|[a-z][A-Z]/.test(t)).map(t => t.toLowerCase());
-const head = text => norm(text).replace(/[.!?\s]+$/, '').slice(0, 40);
-const named = (hay, m) => {
-  if (!hay) return false;
-  if ([...new Set([...tokensOf(m.claim), ...tokensOf(m.body)])].some(t => hay.includes(t))) return true;
-  const c = head(m.claim); const b = head(m.body);
-  return (c.length >= 8 && hay.includes(c)) || (b.length >= 8 && hay.includes(b));
-};
+// Compare complete phrases and whole identifiers. A label is evidence only
+// when the plan actually puts it at the start of a marked assertion.
+const phrase = text => norm(text).replace(/[.!?\s]+$/, '');
+function references({ claim, body }) {
+  const words = new Set([...tokensOf(claim), ...tokensOf(body)]);
+  const full = phrase(claim);
+  const label = /^(f\d+)(?:\s*[:)]\s*|\s+[–—-]\s+|\s+)/.exec(full);
+  if (label) words.add(label[1]);
+  const phrases = [full, phrase(body)];
+  if (label) phrases.push(full.slice(label[0].length));
+  for (const p of phrases) if (p.length >= 8) words.add(p);
+  return words;
+}
+
+function mentions(text, word) {
+  for (let at = text.indexOf(word); at >= 0; at = text.indexOf(word, at + 1)) {
+    const end = at + word.length;
+    if (/[\p{L}\p{N}_./-]/u.test(text[at - 1] ?? '')) continue;
+    if (/[\p{L}\p{N}_/-]/u.test(text[end] ?? '')) continue;
+    if (text[end] === '.' && /[\p{L}\p{N}_]/u.test(text[end + 1] ?? '')) continue;
+    return true;
+  }
+  return false;
+}
+
+function unnamed(markers, handoff) {
+  const [first = '', ...rest] = verifyFirstSection(handoff).lines;
+  const inline = LABEL.test(first) ? first.replace(LABEL, '') : '';
+  const lines = [inline, ...rest].filter(line => line !== heldText('handoffNoTestsLine')).map(norm).filter(Boolean);
+  if (!lines.length || /^nothing(?:\s*[-–—]|$)/.test(lines[0])) return markers;
+  const hay = lines.join(' ');
+  // Count each reference once per marker. A shared path, label or
+  // instruction alone cannot distinguish the two checks.
+  const refs = markers.map(references);
+  const counts = new Map();
+  for (const words of refs) for (const word of words) counts.set(word, (counts.get(word) ?? 0) + 1);
+  return markers.filter((m, i) => ![...refs[i]].some(w => counts.get(w) === 1 && mentions(hay, w)));
+}
 
 /**
  * Gaps for a handoff: [{ kind: 'verify_first_missing', message }], one per UNVERIFIED marker of the plan's own sections that the handoff's "Verify first" section does not name (T1.3, F4: the gap check and List 1 read
@@ -55,8 +86,7 @@ export function verifyFirstGaps({ plan, handoff }) {
   if (!heldText('verifyFirstParagraph')) return [];
   const markers = unverifiedMarkers(plan);
   if (!markers.length) return [];
-  const hay = norm(verifyFirstSection(handoff).lines.join('\n'));
-  return markers.filter(m => !named(hay, m)).map(m => ({ kind: 'verify_first_missing', message: `section ${m.section} of the plan rests on '${m.claim.slice(0, 80)}', which the plan marks UNVERIFIED, and the 'Verify first' section does not name it.` }));
+  return unnamed(markers, handoff).map(m => ({ kind: 'verify_first_missing', message: `section ${m.section} of the plan rests on '${m.claim.slice(0, 80)}', which the plan marks UNVERIFIED, and the 'Verify first' section does not name it.` }));
 }
 
 const DEPENDENCY_ANCHOR = 'If the plan has the build session install or download anything';

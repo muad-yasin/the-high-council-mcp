@@ -225,13 +225,21 @@ test('the dry run: with the order live the exchange rows of a marked direct Anth
   const sum = (cfg, maximum) => estimateChainRows(cfg, { maximum }).reduce((t, r) => t + r.usd, 0);
   assert.ok(sum(on, false) <= sum(config, false), 'the expected figure with the switch on is at or below the switch-off figure');
   assert.ok(sum(on, true) <= sum(config, true), 'the maximum with the switch on is at or below the maximum with it off');
-  // CHANGED ACCEPTED TEST (0.8.4 boundary fix-up; C&C's ruling of 11 Nov 2026). OLD (before 62ea42bd): the expected figure with the switch on EQUALLED the switch-off figure; 62ea42bd loosened both sums to `<=` because the live order makes the on-figure lower, so a dollar move of the marked rows
-  // (a few cents against the exchange's read savings) showed nowhere. NEW: the four sums of this config are pinned as constants (taken from the box output of the edit tree, whose src is the committed tree's: probe_sums): they guard against DRIFT only; that they are right is shown by the per-kind gap table
-  // (test/cost-boundary-panel-kinds.test.js) and by the by-label dump of the move, which was every panel, re-ask, `-solo`, sign-off re-ask and final-read row and no exchange row. The two switch-OFF sums did not move with the fix-up (state M is untouched); the two switch-ON sums did (the boundary lines in the input
-  // and in the marked head of the panel at the write price and the re-ask, `-solo` and sign-off re-ask at the read price). WHY: the `<=` rows cannot see a money move of a few cents; the constants can. Collected, so one drifting sum does not hide another.
+  // The November cache boundary change fixed these four totals. Keeping
+  // both settings catches small movements hidden by a savings comparison.
   const PINNED = { 'expected, switch on': 0.6776195999999999, 'expected, switch off': 0.987016, 'maximum, switch on': 11.4526458, 'maximum, switch off': 23.763490000000008 };
   const GOT = { 'expected, switch on': sum(on, false), 'expected, switch off': sum(config, false), 'maximum, switch on': sum(on, true), 'maximum, switch off': sum(config, true) };
-  assert.deepEqual(Object.entries(PINNED).filter(([k, v]) => !(Math.abs(GOT[k] - v) < 1e-9)).map(([k, v]) => `${k}: ${GOT[k]} !== ${v}`), [], 'the four sums of the dry run of this config are the recorded ones');
+  // Numbered reviews increase input on either cache setting. The upper
+  // difference includes the three possible network resumes. Preserve every
+  // earlier total and check the new amounts and equal increments.
+  const current = { 'expected, switch on': 0.6781036, 'expected, switch off': 0.9875,
+    'maximum, switch on': 11.4596638, 'maximum, switch off': 23.770508 };
+  const mismatches = Object.entries(PINNED).filter(([key, prior]) => {
+    const increment = key.startsWith('maximum') ? 0.007018 : 0.000484;
+    return !(Math.abs(GOT[key] - current[key]) < 1e-9 &&
+      Math.abs((GOT[key] - prior) - increment) < 1e-9);
+  });
+  assert.deepEqual(mismatches.map(([key]) => [key, GOT[key], current[key]]), []);
   const rows = estimateChainRows(on, { maximum: true }), offRows = estimateChainRows(config, { maximum: true });
   const post = rows.find(r => r.label === 'ldebate-L1-a'), offPost = offRows.find(r => r.label === 'ldebate-L1-a');
   assert.ok(post && offPost, 'the ordinary exchange has one row per kind');
@@ -242,10 +250,26 @@ test('the dry run: with the order live the exchange rows of a marked direct Anth
   assert.equal(exchangeCallCarriesHead({ ttl: '1h', k: 2, rounds: 2 }), false, 'a two-round exchange has nothing to read, so nothing is marked');
 });
 
-test('SWITCH-OFF PIN: with no marker (prompt_cache off, or an unmarked call with it on) costOf, readUsage, worstCaseOf, projectAttempts and expectedCallUsd return exactly what the tree before the money commit returned (28 cases captured from d4bffc45)', () => {
+test('SWITCH-OFF PIN: with no marker (prompt_cache off, or an unmarked call with it on) costOf, readUsage, worstCaseOf, projectAttempts and expectedCallUsd retain the 28 d4bffc45 results adjusted only for the dated Sonnet price change', () => {
   const fixture = JSON.parse(readFileSync(new URL('./fixtures/cost-switch-off-d4bffc45.json', import.meta.url), 'utf8'));
   assert.equal(fixture.length, cases.length);
   const now = cases.map(c => ({ name: c.name, value: c.run(COST) }));
+  // CHANGED ACCEPTED. Preserve all 28 exact comparisons and the original
+  // fixture. af72edb4 reduced routed Sonnet from 2.2/11 to 2/10. Check
+  // both sets of constants and allow no change on other calls or shapes.
+  const sonnet = 'openrouter/anthropic/claude-sonnet-5.5';
+  const move = [
+    [6, { usd: 0.0044, priced: true }, { usd: 0.004, priced: true }],
+    [7, { usd: 0.35839319999999997, priced: true }, { usd: 0.325812, priced: true }],
+    [14, { usd: 0.30800000000000005, priced: true }, { usd: 0.28, priced: true }],
+    [18, { first: 0.25465000000000004, retry: 0 }, { first: 0.23149999999999998, retry: 0 }],
+    [22, 0.19965000000000002, 0.1815],
+  ];
+  for (const [i, old, updated] of move) {
+    assert.ok(fixture[i].name.includes(sonnet));
+    assert.deepEqual(fixture[i].value, old);
+    fixture[i] = { ...fixture[i], value: updated };
+  }
   assert.deepEqual(JSON.parse(JSON.stringify(now)), fixture);
   // an unmarked call under the switch is the same call: no cache argument, no cacheAsked
   assert.deepEqual(worstCaseOf('anthropic', 'claude-sonnet-5', { promptChars: 400000, maxTokens: 4000, cache: null }), worstCaseOf('anthropic', 'claude-sonnet-5', { promptChars: 400000, maxTokens: 4000 }));

@@ -9,10 +9,10 @@
 //     and from nothing else: the fetch step and the compute step are apart, so a saved folder can be re-read, tested and kept as the evidence of a refresh.
 // No models file: fetches https://openrouter.ai/api/v1/models (public, no key). The spend cap projects against these rows, and every call carries them as its price limit (price-pin.js), so a row is
 // the DEAREST ELIGIBLE HOST (A-DRAFT, owner's design 1 Nov 2026 via C&C: "the price THC COUNTS stays the dearest eligible host"):
-//   - a row with a host picture is set to exactly the dearest eligible host, per side, in BOTH directions, EXCEPT a TIER-DRIVEN row (the dearest prompt-size or time-of-day tier gives another figure than the base prices): no single figure prices its TIER part right, so
-//     that part is RECORDED, NOT YET COUNTED: the row's `tiers` list (written beside its block, 0.8.4 unit 2b) holds the dearest rate any eligible host charges from each prompt-size threshold, `rateFor` in src/price-table.js gives a call the rate its own
-//     prompt reaches, and its block says `tier_driven: true`; the spend cap and the price limit read the tiers only once DUALCAP's wiring (4d) passes them a prompt size. Until then the row's `in`/`out` count the higher of today's figure and the dearest
-//     eligible host at BASE price (never lowered). Otherwise: a row below it is RAISED (the cap was projecting less than a host can bill), a row above it is LOWERED
+//   - a row with a host picture is set to exactly the dearest eligible host, per side, in BOTH directions, EXCEPT a TIER-DRIVEN row (the dearest prompt-size or time-of-day tier gives another figure than the base prices): its TIER part is
+//     the row's `tiers` list (written beside its block, 0.8.4 unit 2b) holds the dearest rate any eligible host charges from each prompt-size threshold, `rateFor` in src/price-table.js gives a call the rate its own
+//     prompt reaches, and its block says `tier_driven: true`; the spend cap and the price limit read the tiers at each call's prompt size (wired in 0.8.4 unit 4d), so the row's `in`/`out` are the dearest
+//     eligible host at BASE price, in both directions (0.8.5, owner's yes 8 Dec 2026; before, they were never lowered). Otherwise: a row below it is RAISED (the cap was projecting less than a host can bill), a row above it is LOWERED
 //     (the 0.8.1 rule "never lowers" was the audit-night script's own choice; a promotion that ends, a ZDR host or a first-party host are handled by the eligible set and by the pin, not by keeping a stale figure: a host that later
 //     raises its price above the row is excluded by the pin, which means fewer hosts or a refused call, never overspending);
 //   - the eligible set leaves out: fast tiers; hosts that cannot return the smallest maxTokens a shipped chain gives the model; hosts the page marks "Not used in Standard routing"; and (0.8.4) hosts that EVERY shipped seat of the model bans in
@@ -193,8 +193,8 @@ function hostPicture(id) {
   }
   // a host of a slug that every shipped seat of this model bans (bannedByAll above) is not a candidate for the model's row: applied HERE, after the page filter, so the page rows and the tier and length counts above are read as before
   const bans = [...(bannedByAll.get(id) ?? [])].filter(g => !ROW_KEEPS.has(g));
-  const banned = e => bans.some(g => e.tag === g || e.tag.startsWith(`${g}/`));
-  const bannedHosts = able.filter(e => !dropped.includes(e) && banned(e));
+  const exclusion = e => bans.find(g => e.tag === g || e.tag.startsWith(`${g}/`));
+  const bannedHosts = able.filter(e => !dropped.includes(e) && exclusion(e) !== undefined);
   for (const e of all) e.out_reason = (FAST_TIER.test(e.tag) || isFastTierValue(e.tier)) ? 'fast tier' : !notTier.includes(e) ? '' : !able.includes(e) ? `output limit ${e.maxc} < ${need}` : dropped.includes(e) ? 'page: Not used in Standard routing' : bannedHosts.includes(e) ? 'banned by every shipped seat of the model' : '';
   const eligible = able.filter(e => !dropped.includes(e) && !bannedHosts.includes(e));
   if (!eligible.length) return { eligible: [], note: `NO ELIGIBLE HOST: ${all.length} endpoint(s) listed, ${notTier.length} outside the fast tiers, ${able.length} able to return ${need} tokens` };
@@ -205,12 +205,12 @@ function hostPicture(id) {
     routingNote,
     'a host with price overrides (by prompt size or by time of day) counts in this host picture at its dearest figure',
     // A-DRAFT (Helper A's final words, 11 Nov 2026, pending the owner's wording review; written into every row's `hosts.filters`). The line below says which hosts a row leaves out by name; it is added only when there is one.
-    ...(bannedHosts.length ? [`${bannedHosts.length} host(s) left out because every shipped seat of this model bans them in extra.provider.ignore (${[...new Set(bannedHosts.map(e => e.tag.split('/')[0]))].join(', ')})`] : []),
+    ...(bannedHosts.length ? [`${bannedHosts.length} host(s) left out because every shipped seat of this model bans them in extra.provider.ignore (${[...new Set(bannedHosts.map(exclusion))].join(', ')})`] : []),
     // A-DRAFT (Helper A's final words, 11 Nov 2026, pending the owner's wording review): replaces "hosts of every provider are counted, Open Inference included (a chain's own extra.provider.ignore is not applied to these figures)", which is false once a ban can leave a row
     'hosts of every provider are counted, Open Inference included, except any other host that every shipped seat of the model bans in its own extra.provider.ignore (a host that only some seats ban stays counted)',
   ];
   // A row is TIER-DRIVEN when counting the dearest prompt-size / time-of-day tier gives a different figure than the base prices do: no single figure prices such a row right (the dearest tier refuses a call that cannot reach the tier,
-  // the base price under-counts one that does), so the row keeps today's figure until the cap prices each call at the tier its own input reaches (unit 2b). The block says so.
+  // the base price under-counts one that does), so the row's base is the base price and its `tiers` carry the rest; the cap and the pin price each call at the tier its own input reaches (unit 2b, wired in 4d). The block says so.
   const baseHigh = k => Math.max(...eligible.map(e => (k === 'in' ? e.cin : e.cout)));
   const tierDriven = !same(baseHigh('in'), Math.max(...eligible.map(e => e.in))) || !same(baseHigh('out'), Math.max(...eligible.map(e => e.out)));
   // The row's TIERS (0.8.4 unit 2b): at each prompt-size threshold any eligible host has, the dearest rate any eligible host can charge there (a host's rate at b is its base-counted price raised by every tier of its own from <= b); only a threshold
@@ -241,17 +241,27 @@ for (const [key, row] of Object.entries(table)) {
   if (h) hostEdits.push({ key, hosts: h, tiers: pic.rowTiers, cache: pic.cache });
   else if (!row.expires) noHosts.push(id);
   if (listHosts && pic?.all) for (const e of [...pic.all].sort((x, y) => x.out - y.out)) hostLines.push(`    ${id}  ${e.tag.padEnd(30)} ${e.quant.padEnd(10)} ctx ${String(e.ctx ?? '?').padEnd(8)} max ${String(e.maxc ?? 'unpublished').padEnd(11)} ${e.in}/${e.out}${e.tiers.length ? `   (base ${e.bin}/${e.bout}; tier from ${e.tiers.map(t => `${t.from} tokens ${t.in}/${t.out}`).join(', ')})` : ''}${e.out_reason ? `   OUT: ${e.out_reason}` : ''}`);
-  if (row.expires) { lines.push(`${id}: file ${row.in}/${row.out}, list ${r6(li)}/${r6(lo)}: KEPT (expires ${row.expires})`); continue; }
+  if (row.expires) {
+    // The promotion remains pinned. Compare the public list on both sides
+    // without treating the list as an endpoint survey or extending the date.
+    const input = perMOpt(m.pricing.prompt), output = perMOpt(m.pricing.completion);
+    const known = [input, output].every(v => Number.isFinite(v) && v >= 0);
+    const status = !known ? 'unavailable' : same(input, row.in) && same(output, row.out) ? 'matches' : 'differs';
+    const value = known ? ` ${r6(input)}/${r6(output)}` : '';
+    lines.push(`${id}: file ${row.in}/${row.out}, list ${status}${value}: KEPT (expires ${row.expires})`);
+    continue;
+  }
   const evidence = `${fileOf(id)}.json`;
   if (h?.tier_driven) {
-    // the TIER part is held, the HOST part is not: a tier-driven row counts the higher of today's figure and the dearest eligible host at BASE price (region variants counted, never lowered)
+    // 0.8.5 (owner's yes, 8 Dec 2026, ROADMAP 206): a tier-driven row's base is the dearest eligible host at BASE price, in BOTH directions (region variants counted); its tier part is the row's `tiers`, which the spend cap and the price pin read at each call's prompt size (src/price-table.js rateFor, wired in 0.8.4 unit 4d). Before: the base was never lowered, so a short prompt was counted at an old, higher figure.
     const baseIn = Math.max(...pic.eligible.map(e => e.cin)), baseOut = Math.max(...pic.eligible.map(e => e.cout));
-    const newIn = Math.max(row.in, baseIn), newOut = Math.max(row.out, baseOut);
-    const heldNote = `the dearest tier is ${h.in.high}/${h.out.high}: no single figure prices it right; the tier is recorded in the row's tiers and not yet counted`;
+    const newIn = baseIn, newOut = baseOut;
+    const heldNote = `the dearest tier is ${h.in.high}/${h.out.high}, recorded in the row's tiers and counted at each call's prompt size`;
     if (!same(newIn, row.in) || !same(newOut, row.out)) {
-      lines.push(`${id}: file ${row.in}/${row.out} -> ${newIn}/${newOut} (the dearest eligible host at base price; tier part held: ${heldNote})${note}  ${noPriceMoves ? `RAISE NOT APPLIED (${cacheOnly ? '--cache-only' : '--hosts-only'})` : 'RAISED'}  evidence ${evidence}`);
-      if (!noPriceMoves) changes.push({ key, row, newIn, newOut, evidence, n: h.count, dir: 'RAISED', basePart: true });
-    } else lines.push(`${id}: file ${row.in}/${row.out} HELD (tier part: ${heldNote}; the base-price dearest host is ${baseIn}/${baseOut}, not above today's figure)${note}`);
+      const dir = newIn >= row.in && newOut >= row.out ? 'RAISED' : newIn <= row.in && newOut <= row.out ? 'LOWERED' : 'CHANGED (one side up, one down)';
+      lines.push(`${id}: file ${row.in}/${row.out} -> ${newIn}/${newOut} (the dearest eligible host at base price; ${heldNote})${note}  ${noPriceMoves ? `${dir} NOT APPLIED (${cacheOnly ? '--cache-only' : '--hosts-only'})` : dir}  evidence ${evidence}`);
+      if (!noPriceMoves) changes.push({ key, row, newIn, newOut, evidence, n: h.count, dir, basePart: true });
+    } else lines.push(`${id}: file ${row.in}/${row.out} = the dearest eligible host at base price (${heldNote})${note}`);
     continue;
   }
   if (h) {
@@ -381,7 +391,7 @@ if (write) {
     const was = `${c.row.in}/${c.row.out}`;
     block = block.replace(/"in":\s*[0-9.]+/, `"in": ${num(c.newIn)}`).replace(/"out":\s*[0-9.]+/, `"out": ${num(c.newOut)}`);
     const add = c.evidence
-      ? `openrouter.ai/api/v1/models/${c.key.slice('openrouter/'.length)}/endpoints and the model page, read ${HOSTS_READ}: counted price set to the dearest eligible host ${c.basePart ? 'at base price ' : ''}${num(c.newIn)}/${num(c.newOut)} per Mtok (${c.n} hosts${c.basePart ? '; its price tier is not counted yet' : ''}), was ${was}`
+      ? `openrouter.ai/api/v1/models/${c.key.slice('openrouter/'.length)}/endpoints and the model page, read ${HOSTS_READ}: counted price set to the dearest eligible host ${c.basePart ? 'at base price ' : ''}${num(c.newIn)}/${num(c.newOut)} per Mtok (${c.n} hosts${c.basePart ? '; its price tier is in the row\'s tiers, counted at each call\'s prompt size' : ''}), was ${was}`
       : `openrouter.ai/api/v1/models re-read ${TODAY}: list ${r6(c.li)}/${r6(c.lo)} per Mtok, raised from ${was} (the cap was projecting less than the list)`;
     block = /"_source":\s*"/.test(block) ? block.replace(/("_source":\s*")((?:[^"\\]|\\.)*)"/, (m, pre, body) => `${pre}${body}; ${add}"`) : block.replace(/("out":\s*[0-9.]+)/, `$1,\n    "_source": ${JSON.stringify(add)}`);
     text = text.slice(0, start) + block + text.slice(end);
@@ -413,7 +423,7 @@ if (write) {
   if (!/"_openrouterCheckedAt"/.test(text) && !noPriceMoves) text = text.replace(/("asOf":\s*"[^"]*",?\n)/, `$1  "_openrouterCheckedAt": "${TODAY}",\n  "_openrouterStaleDays": 45,\n  "_openrouterNote": "The date every openrouter/* row was last compared with OpenRouter's live model list (scripts/refresh-openrouter-prices.mjs, which only RAISES a row below the list). test/pricing-freshness.test.js turns red _openrouterStaleDays after it: re-run the script before then (MAN-7). Direct-provider rows (anthropic/, openai/, google/...) are NOT covered by this date: they carry their own _source dates.",\n`);
   else if (!noPriceMoves) text = text.replace(/"_openrouterCheckedAt":\s*"[^"]*"/, `"_openrouterCheckedAt": "${HOSTS_READ ?? TODAY}"`);
   // A-DRAFT (PRICES lane, 1 Nov 2026): the note says what the date now means
-  if (!noPriceMoves && changes.some(c => c.evidence)) text = text.replace(/("_openrouterNote":\s*")((?:[^"\\]|\\.)*)"/, (m, pre) => `${pre}The day every openrouter/* row WITHOUT an \`expires\` date was last compared with OpenRouter's endpoints (scripts/refresh-openrouter-prices.mjs --fetch <folder> --write, answers read the same day): a row WITH a host picture is the dearest eligible host per side, raised or lowered (a row whose dearest figure depends on a price tier counts the higher of today's figure and its dearest eligible host at base price; its tier part is recorded in the row's \`tiers\` and not yet counted by the spend cap, and its \`hosts\` block says \`tier_driven\`), and its \`hosts\` block records the check date, the host count, the lowest, median and highest price and the filters used. The script refuses to move this date while a row is not on OpenRouter's list or while the answers are not from today. test/pricing-freshness.test.js turns red _openrouterStaleDays + 1 days after it: re-run the script before then (MAN-7). Direct-provider rows (anthropic/, openai/, google/...) are NOT covered by this date: they carry their own _source dates."`);
+  if (!noPriceMoves && changes.some(c => c.evidence)) text = text.replace(/("_openrouterNote":\s*")((?:[^"\\]|\\.)*)"/, (m, pre) => `${pre}The day every openrouter/* row WITHOUT an \`expires\` date was last compared with OpenRouter's endpoints (scripts/refresh-openrouter-prices.mjs --fetch <folder> --write, answers read the same day): a row WITH a host picture is the dearest eligible host per side, raised or lowered (a row whose dearest figure depends on a prompt-size tier counts its dearest eligible host at base price; its tier part is the row's \`tiers\`, which the spend cap and the price pin read at each call's prompt size, and its \`hosts\` block says \`tier_driven\`), and its \`hosts\` block records the check date, the host count, the lowest, median and highest price and the filters used. The script refuses to move this date while a row is not on OpenRouter's list or while the answers are not from today. test/pricing-freshness.test.js turns red _openrouterStaleDays + 1 days after it: re-run the script before then (MAN-7). Direct-provider rows (anthropic/, openai/, google/...) are NOT covered by this date: they carry their own _source dates."`);
   JSON.parse(text); // still valid
   writeFileSync(pricingPath, text);
   if (changes.length) console.log('\nA price moved: now run node scripts/regen-derived-figures.mjs (every figure that derives from the rows), then re-record the plan-high-council hash pin in test/plan-tiers.test.js by hand if its description changed.');

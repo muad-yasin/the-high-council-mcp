@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runIdToDate, spendReport } from '../src/spend.js';
+import { runIdToDate, spendReport, usageSpendOf } from '../src/spend.js';
 
 test('metrics #3: runIdToDate accepts only a whole run id, so a renamed copy is not counted twice', () => {
   assert.ok(runIdToDate('2026-09-23T10-06-06-899Z') instanceof Date);
@@ -52,13 +52,25 @@ test('money #1: a capped rematch records what its in-flight panel siblings spent
   const id = readdirSync(join(dir, 'runs'))[0];
   const stages = JSON.parse(readFileSync(join(dir, 'runs', id, 'report.json'), 'utf8')).stages;
   const cost = l => stages.find(s => s.label === l).usd;
-  // 1.7 lets criteria, build and one parallel critic through, then stops the second. It sits well inside the range that holds that shape (a critic's worst case is
-  // about $1.0 to $1.2, so the first fits at 0.124 + that and the second never fits beside it): 1.3 did until the recorded judge wording of 7 Oct 2026 made the prompt longer.
-  const r = cliRun(dir, ['--rematch', join('runs', id), '--rematch-seed', '7', '--max-usd', '1.7']);
-  assert.equal(r.status, 4, r.stderr);
-  const marker = JSON.parse(readFileSync(join(dir, 'runs', `${id}.rematch-7`, 'STOPPED-budget.json'), 'utf8'));
-  const paid = cost('criteria') + cost('build') + cost('panel-1-a');
-  assert.ok(Math.abs(marker.spentUsd - paid) < 1e-9, `marker says ${marker.spentUsd}, the sitting paid ${paid}`);
+  // The added instructions now prevent the first review at the old
+  // $1.70 limit. Also exercise the in-flight sibling stop at $1.90.
+  // Read usage from each rematch itself, including every charged stage.
+  for (const [seed, cap, firstRuns] of [[7, 1.7, false], [8, 1.9, true]]) {
+    const r = cliRun(dir, ['--rematch', join('runs', id), '--rematch-seed', String(seed), '--max-usd', String(cap)]);
+    assert.equal(r.status, 4, r.stderr);
+    const path = join(dir, 'runs', `${id}.rematch-${seed}`);
+    const marker = JSON.parse(readFileSync(join(path, 'STOPPED-budget.json'), 'utf8'));
+    const due = cost('criteria') + cost('build') + (firstRuns ? cost('panel-1-a') : 0);
+    const usage = usageSpendOf(path);
+    assert.deepEqual(usage.unknownFiles, []);
+    assert.equal(usage.stages, firstRuns ? 3 : 2);
+    assert.equal(marker.capUsd, cap);
+    assert.equal(marker.gateStageUsd, 1.602);
+    assert.equal(marker.stoppedAt, firstRuns ? 'panel-1-lab-2' : 'panel-1-lab-1');
+    assert.equal(marker.spentUsd, usage.usd);
+    assert.equal(marker.spentUsd, firstRuns ? 0.359 : 0.122);
+    assert.ok(Math.abs(marker.spentUsd - due) < 1e-9, `marker says ${marker.spentUsd}, the sitting paid ${due}`);
+  }
 });
 
 test('money #3: report totals use each stage\'s own usd, which includes a discarded thinking attempt', () => {
@@ -193,14 +205,13 @@ function replayedMissingKeys() {
   const replay = JSON.parse(readFileSync(join(replayDir, 'report.json'), 'utf8'));
   return { missing: Object.keys(original).filter(k => !(k in replay) && !['runId', 'fromRun', 'maxUsd'].includes(k)), replayDir };
 }
-// CHANGED ACCEPTED TEST (0.8.4 apply): the row asks for every key of the original report except `plan_checks`, which has its own row below (a parked todo). WHY: src/council-replay.js builds its report without planChecksOf (src/cli.js writes it for a run); schemas/report-v1.json does not require the field and no shipped sentence promises it on a replay (docs/report-format.md: present only when the run delivered a plan). The src fix is left for 0.8.5; every other key stays pinned.
+// A replay reports every applicable original field. The plan checks must be recomputed.
 test('replay HIGH: --replay writes the full report.json contract and a BOARD.md, like the run it replays', () => {
   const { missing, replayDir } = replayedMissingKeys();
-  const rest = missing.filter(k => k !== 'plan_checks');
-  assert.deepEqual(rest, [], `replay report is missing ${rest.join(', ')}`);
+  assert.deepEqual(missing, [], `replay report is missing ${missing.join(', ')}`);
   assert.ok(readdirSync(replayDir).includes('BOARD.md'));
 });
-test('replay HIGH (parked, todo; src/council-replay.js builds no plan_checks; listed for 0.8.5 in FOR_085): the replay report carries plan_checks like the run it replays', { todo: 'src/council-replay.js builds its report without planChecksOf; the field is experimental and not required by schemas/report-v1.json; listed for 0.8.5' }, () => {
+test('replay HIGH: the replay report carries plan_checks like the run it replays', () => {
   const { missing } = replayedMissingKeys();
   assert.equal(missing.includes('plan_checks'), false, 'replay report is missing plan_checks');
 });
@@ -215,16 +226,19 @@ test('replay #2: a rematch keeps roster.criteria_seat pointing at the same model
   }
 });
 
-test('status #2 / replay: MCP safeRun shape accepts rematch and replay folders and nothing path-like', () => {
+test('status #2 / replay: MCP safeRun shape accepts rematch and replay folders and nothing path-like', async () => {
   // 0.7.9: `-init` (council init's example run) is accepted too (bug audit 2026-09-28, area 4 LOW-2).
   const RUN_FOLDER = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z(-init|\.(rematch-\d+|replay-\d{4}-\d{2}-\d{2}))?$/;
-  // The pattern moved to src/run-status.js in 0.7.8, shared with the run viewer; server.js imports it.
-  const src = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../src/run-status.js'), 'utf8');
-  assert.ok(src.includes(RUN_FOLDER.source), 'run-status.js holds the run-folder shape');
+  // Import the same binding as the server and compare it with the original grammar.
+  const owner = await import('../src/run-folder.js');
+  const status = await import('../src/run-status.js');
+  assert.equal(status.RUN_FOLDER, owner.RUN_FOLDER);
+  assert.equal(status.RUN_FOLDER.source, RUN_FOLDER.source);
+  assert.equal(status.RUN_FOLDER.flags, RUN_FOLDER.flags);
   const server = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../src/mcp/server.js'), 'utf8');
   assert.match(server, /import \{[^}]*\bRUN_FOLDER\b[^}]*\} from '\.\.\/run-status\.js'/, 'server.js uses the shared shape');
-  for (const ok of ['2026-09-23T10-06-06-899Z', '2026-09-23T10-06-06-899Z-init', '2026-09-23T10-06-06-899Z.rematch-5', '2026-09-23T10-06-06-899Z.replay-2026-09-24']) assert.ok(RUN_FOLDER.test(ok), ok);
-  for (const bad of ['../x', '2026-09-23T10-06-06-899Z/../x', '2026-09-23T10-06-06-899Z.rematch-5/..', '2026-09-23T10-06-06-899Z-init/..']) assert.ok(!RUN_FOLDER.test(bad), bad);
+  for (const ok of ['2026-09-23T10-06-06-899Z', '2026-09-23T10-06-06-899Z-init', '2026-09-23T10-06-06-899Z.rematch-5', '2026-09-23T10-06-06-899Z.replay-2026-09-24']) assert.ok(status.RUN_FOLDER.test(ok), ok);
+  for (const bad of ['../x', '2026-09-23T10-06-06-899Z/../x', '2026-09-23T10-06-06-899Z.rematch-5/..', '2026-09-23T10-06-06-899Z-init/..']) assert.ok(!status.RUN_FOLDER.test(bad), bad);
 });
 
 test('replay #3/#4: a bad run.json is a clean exit 2, and a repeated seed or same-day replay is refused, not re-paid', () => {

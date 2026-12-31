@@ -4,6 +4,7 @@
 // A call that resumes the run spawns a detached child; every group whose call can resume waits for that child to exit before it ends.
 import test, { before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, cpSync, renameSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,6 +12,8 @@ import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { malformedProviderKeys } from './helpers/no-real-keys.js';
 import { childGone, waitForRunEnd } from './helpers/child-gone.js';
+import { textHashOf } from '../src/stale-guard.js';
+import { verifiedBody, withIntegrityFooter } from '../src/integrity.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const cli = join(root, 'src/cli.js');
@@ -107,7 +110,23 @@ describe('a near_json repair with text', () => {
     assert.deepEqual(rows, [pick(paid, ['provider', 'model', 'usd'])], JSON.stringify(report.stages.filter(s => s.label === w.stage)));
   });
   test('RR-6 originals/ keeps the original reply byte for byte, beside the accepted pause record and the request', () => {
-    assert.deepEqual({ files: readdirSync(join(w.dir, 'originals')).sort(), original: originalText(w) }, { files: [`${w.stage}.1.md`, `${w.stage}.1.needs.md`, `${w.stage}.1.repair.json`].sort(), original });
+    // CHANGED ACCEPTED TEST (0.8.5 recovery). Keep all three exact archive
+    // names and the original. The fourth private file records first use
+    // independently of the unmodified charge. No extra files are allowed.
+    const receipt = `${w.stage}.1.used.submission.json`;
+    const archive = join(w.dir, 'originals');
+    const stored = JSON.parse(readFileSync(join(archive, receipt), 'utf8'));
+    const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+    const copy = JSON.parse(readFileSync(join(w.dir, `${w.stage}.submission.json`), 'utf8'));
+    const run = JSON.parse(readFileSync(join(w.dir, 'run.json'), 'utf8'));
+    const names = [`${w.stage}.1.md`, `${w.stage}.1.needs.md`, `${w.stage}.1.repair.json`, receipt];
+    assert.deepEqual({
+      files: readdirSync(archive).sort(), original: originalText(w), stored,
+      usage: readFileSync(join(w.dir, `${w.stage}.usage.json`), 'utf8'),
+    }, {
+      files: names.sort(), original, usage: usageBefore,
+      stored: { version: 1, submissionSha256: digest(copy), consumed: 2, sittingSha256: digest(run.sittings[1]) },
+    });
   });
   test('RR-7 a second call is refused: a stage is repaired once', () => {
     assert.equal(second.error, `"${w.stage}" was already repaired (or its repair was declined); a stage is repaired once, so nothing was written`, JSON.stringify(second).slice(0, 400));
@@ -137,12 +156,54 @@ describe('a decline', () => {
   });
 });
 
+// The original RT fixture drops the only word distinguishing two requirements.
+// A list position is no authority for putting either word back (item 194).
+test('RT-0 the real repair tool refuses an ambiguous pair and preserves its originals, pause and charge', async () => {
+  const w = copyOf(tb, 'ambiguous-rows');
+  const snapshot = () => [topLevel(w), originalText(w), ...['.repair.json', '.usage.json'].map(ext => readFileSync(join(w.dir, w.stage + ext), 'utf8'))];
+  const before = snapshot();
+  const [answer] = (await mcp(w.work, [{ name: 'repair_reply', arguments: { run: w.id, stage: w.stage, restore_rows: [1, 2] } }])).map(payload);
+  assert.ok(await childGone(w.dir));
+  assert.match(answer.error, /not taken/);
+  assert.deepEqual(snapshot(), before);
+});
+
 describe('a table repair with restore_rows', () => {
   let w; let original; let answer;
   before(async () => {
     w = copyOf(tb, 'rows');
+    // Simulate an older pause where both original rows do have definite IDs.
+    const previous = originalText(w);
+    const source = JSON.parse(previous);
+    source.criteria[0].criterion = 'C1';
+    source.criteria[1].criterion = 'C2';
+    writeFileSync(join(w.dir, 'originals', w.stage + '.1.md'), JSON.stringify(source));
     original = originalText(w);
-    [answer] = (await mcp(w.work, [{ name: 'repair_reply', arguments: { run: w.id, stage: w.stage, restore_rows: [1, 2] } }])).map(payload);
+    // A changed original alone must fail. Exercise that refusal before
+    // constructing the consistent historical fixture, including its
+    // source stamp and the exact answer shown in the request.
+    const file = join(w.dir, w.stage + '.usage.json');
+    const before = readFileSync(file, 'utf8');
+    const issue = { name: 'repair_reply', arguments: { run: w.id, stage: w.stage, restore_rows: [1, 2] } };
+    const [blocked] = (await mcp(w.work, [issue])).map(payload);
+    assert.ok(blocked.error);
+    assert.equal(existsSync(join(w.dir, w.stage + '.md')), false);
+    assert.equal(readFileSync(file, 'utf8'), before);
+    const paid = JSON.parse(before);
+    paid.writtenBy.text = textHashOf(original);
+    writeFileSync(file, JSON.stringify(paid));
+    const request = join(w.dir, 'NEEDS-' + w.stage + '.md');
+    const asked = verifiedBody(readFileSync(request, 'utf8'));
+    assert.ok(asked.includes(previous));
+    writeFileSync(request, withIntegrityFooter(asked.replace(previous, original)));
+    const [directions, wrong, fixed] = (await mcp(w.work, [
+      { name: 'external_prompt', arguments: { run: w.id, stage: w.stage } },
+      { name: 'repair_reply', arguments: { run: w.id, stage: w.stage, restore_rows: [2, 2] } },
+      issue,
+    ])).map(payload);
+    assert.equal(directions.answerWith, `repair_reply(run, "${w.stage}", restore_rows: [1, 2]) or repair_reply(run, "${w.stage}", decline: true)`);
+    assert.equal(wrong.error, 'restore_rows may name only rows 1, 2, each once. Only a row that already identifies its criterion may be expanded. Nothing was written');
+    answer = fixed;
   });
   after(async () => { assert.ok(await childGone(w.dir), 'the resumed child exited'); });
 
@@ -237,20 +298,22 @@ describe('refusals on a table pause', () => {
   });
 
   test('RY-1 text on a table pause is refused', () => {
-    assert.equal(r.text.error, `"${w.stage}" waits for a repair of its sign-off table: give restore_rows (or decline: true), not text; nothing was written`);
+    assert.equal(r.text.error, `The repair of "${w.stage}" was not taken. Leave the judge's words unchanged. Give decline: true. Nothing was written`);
   });
   test('RY-2 a row the seat did not write is refused (a missing row is never filled)', () => {
     // CHANGED ACCEPTED TEST (0.8.4 apply, recorded state): OLD: `...each once: the criteria the table left without a row (a row the seat did not write...`. NEW: `...each once: a row may be restored only where its words did not fit the criterion at its position (a row the seat did not write...` in RY-2, RY-3 and RY-5 (K5). WHY: the reviewed refusal of src/repair-reply.js:60.
-    assert.equal(r.range.error, 'restore_rows may name only rows 1, 2, each once: a row may be restored only where its words did not fit the criterion at its position (a row the seat did not write is never added, and no criterion gets two rows); nothing was written');
+    assert.equal(r.range.error, `The repair of "${w.stage}" was not taken. Leave the judge's words unchanged. Give decline: true. Nothing was written`);
   });
   test('RY-3 a row named twice is refused', () => {
-    assert.equal(r.twice.error, 'restore_rows may name only rows 1, 2, each once: a row may be restored only where its words did not fit the criterion at its position (a row the seat did not write is never added, and no criterion gets two rows); nothing was written');
+    assert.equal(r.twice.error, `The repair of "${w.stage}" was not taken. Leave the judge's words unchanged. Give decline: true. Nothing was written`);
   });
   test('RY-5 a row the pause did not flag is refused: its criterion already has a row, so it never gets a second one', () => {
-    assert.equal(r.unflagged.error, 'restore_rows may name only rows 1, 2, each once: a row may be restored only where its words did not fit the criterion at its position (a row the seat did not write is never added, and no criterion gets two rows); nothing was written');
+    assert.equal(r.unflagged.error, `The repair of "${w.stage}" was not taken. Leave the judge's words unchanged. Give decline: true. Nothing was written`);
   });
-  test('RY-4 external_prompt names restore_rows for a table repair', () => {
-    assert.equal(r.prompt.answerWith, `repair_reply(run, "${w.stage}", restore_rows: [<row numbers>]) or repair_reply(run, "${w.stage}", decline: true)`);
+  // CHANGED ACCEPTED TEST (0.8.5, RY-1 to RY-5): OLD: even a fresh
+  // ambiguous table advertised expansion. NEW: only a decline is possible.
+  test('RY-4 external_prompt offers only a decline on a fresh ambiguous table', () => {
+    assert.equal(r.prompt.answerWith, `repair_reply(run, "${w.stage}", decline: true)`);
   });
 });
 

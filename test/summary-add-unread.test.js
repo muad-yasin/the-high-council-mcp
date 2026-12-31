@@ -90,3 +90,17 @@ test('F2 (one layer, a stated pass; an AGREED panel; the owed read would bill an
 });
 
 // REMOVED (0.8.4 apply, C&C ruling 12 Nov 2026, part 3: bin 1, with FN-5c in test/finish-now.test.js). OLD: the FN-5c shape row: the final-read stop of a panel that had SIGNED OFF (a finalist chain), then finish-now: the summary block carries the same two statements as in the FS-2 row (assertBlock). Red on the tip (job 128: its premise `report.passed` true fails: the stop's ending cannot be reached on the recorded state). NEW: the row is gone with its fixture (fn5cReport); the ending it needed has no route (see the removal note in test/finish-now.test.js). The FS-2 row stays until its own re-aim is ruled.
+
+test('F3 the agreed finish records which part of layer 1 read the plan', async () => {
+  const report = await fs2Report();
+  const result = addSummary(report);
+  assert.equal(agreedOf(report), true);
+  assert.equal(result.status, 0, result.errOut);
+  const line = result.after.split('\n').find(l => l.startsWith('How the run ended:'));
+  const sentence = bodyOfFinalReadBlock(report.final_read);
+  assert.ok(line.endsWith(sentence), line);
+  assert.match(sentence, /only part of layer 1 had read this version before \(seat-a\)/);
+  assert.doesNotMatch(line, /ended without agreement/);
+  const other = { ...report.final_read, reused: [] };
+  assert.ok(!line.endsWith(bodyOfFinalReadBlock(other)));
+});

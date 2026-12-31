@@ -13,6 +13,8 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { readGateAnswer, answerGate } from '../src/gate.js';
 import { LEDGER_FILE } from '../src/gate-ledger.js';
+import { FINISH_NOTE_PREFIX } from '../src/cap-screen.js';
+import { spendFinishNote } from '../src/spend-finish.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const cli = join(root, 'src', 'cli.js');
@@ -78,6 +80,11 @@ for (const [row, target] of [['T21bz', 'openrouter'], ['T21q', 'anthropic']]) {
     assert.equal(fresh.length, 1, `one new gate: ${fresh}`);
     assert.deepEqual([capOf(a.dir, fresh[0]).cap_name, capOf(a.dir, fresh[0]).operation], [target, 'raise']);
     assert.ok(!existsSync(join(a.dir, 'report.json')), 'the wait ended nothing');
+    const gate = readGateAnswer(a.dir, fresh[0]).gate;
+    const screen = readFileSync(join(a.dir, gate.text), 'utf8');
+    const label = read(a.dir, 'run.json').budgetFinish.label;
+    assert.deepEqual(screen.split('\n').filter(l => l.startsWith(FINISH_NOTE_PREFIX)), [FINISH_NOTE_PREFIX + spendFinishNote(label).trim()]);
+    assert.equal(reservations(a.dir), reserved, 'the person sees the choice before a new request');
     typeLimit(a.dir, fresh[0], '1000');
     const r = a.run(['--resume', a.dir]);
     assert.match(r.out, /you chose to end the run at the spending stop/);

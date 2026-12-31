@@ -12,7 +12,13 @@
 // the user prompt (traced for every stage kind src/stage-contract.js stageKindOf recognises, in the unit's report; a label it does not recognise gets no bundle at all). A tree member's chain is the chain file the tree registered by sha256, not a parent's plan.
 // LIMIT, stated once: 1 and 3 are two files in the same run folder, so a writer of both can pass them. The bundle already puts the task text in instruction position, read from the path run.json records, so this adds no new kind of trust, only the same
 // kind for the stage's own words. The words around the system text are HELD (test/held-prompts/held-084-c.js stageInstructionsBlock): until src/roles.js records them, held() returns nothing, this returns null and every bundle is byte-identical to today's.
-import { verifiedBody } from './integrity.js';
+import { verifiedBody, withIntegrityFooter } from './integrity.js';
+import { needsRequestsBlock } from './text-requests.js';
+import { externalStageBlock } from './excerpt-record.js';
+import { askedForSentence } from './answered-by.js';
+import { repairNeedsBody, tableRepairNeedsBody, idSlipRepairNeedsBody } from './near-json.js';
+import { stageRequest } from './stage-receipt.js';
+import { requireRoute } from './route-store.js';
 import { promptHashOf } from './cache-integrity.js';
 import { held } from './held-roles.js';
 
@@ -48,4 +54,32 @@ export function stageInstructionsOf(needsText, promptRecordText) {
   if (v.system.split('\n').some(l => frame.includes(l.trim()))) return null;
   const text = render({ system: v.system });
   return typeof text === 'string' && text ? text : null;
+}
+
+// Render a verified record for its current channel. Wording stays with
+// the caller. A page is cut only after building the whole signed body.
+export function renderPausedStage(dir, context, stage, directions, paging) {
+  return renderStagePage(stageRequest(dir, context, stage), directions, paging);
+}
+
+export function renderStagePage(request, directions, { maxChars, part = 1 } = {}) {
+  const { stage, system, user, askedFor, repair, answerWith, ticket, channel, textRequests } = request;
+  const how = directions({ stage, answerWith, ticket, channel, repair: repair?.marker.kind });
+  requireRoute(typeof how === 'string' && how.trim(), 'Missing directions');
+  let body;
+  if (repair) {
+    const render = { near_json: repairNeedsBody, id_slip: idSlipRepairNeedsBody,
+      table_rows: tableRepairNeedsBody }[repair.marker.kind];
+    body = render({ ...repair.marker, label: stage, askedFor, how: how + '\n\n',
+      original: repair.original, system: request.shownSystem ?? system });
+  } else {
+    body = `# External stage: ${stage}\n\n${how}\n\n${askedForSentence(askedFor)}${needsRequestsBlock(textRequests)}${request.packetOnly ? '' : externalStageBlock()}## System prompt\n\n${system}${USER_HEAD}${user}`;
+  }
+  const whole = withIntegrityFooter(body);
+  const chars = Array.from(whole);
+  const size = maxChars ?? chars.length;
+  const parts = Math.ceil(chars.length / size);
+  requireRoute(Number.isSafeInteger(size) && size > 0 && Number.isSafeInteger(part) && part > 0 && part <= parts, 'Invalid page');
+  return { stage, channel, ticket, answerWith, how, part, parts, total_chars: chars.length,
+    prompt: chars.slice((part - 1) * size, part * size).join('') };
 }

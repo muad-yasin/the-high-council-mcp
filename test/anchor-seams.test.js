@@ -66,5 +66,9 @@ test('AS-5 the ENDING exchange keeps its own prompts: asked as the ending exchan
   assert.ok(ending.every(t => times(t, HS14.layerReplyQuoteSentence()) === 0 && times(t, HS14.layerDebateOwnQuoteSentence()) === 0), 'the ending exchange\'s prompts carry neither sentence');
   const { readFileSync } = await import('node:fs');
   const src = readFileSync(new URL('../src/chain.js', import.meta.url), 'utf8');
-  assert.match(src, /\(config, seat, again, \{ ending: true \}\), severity: severityOn, ending: \{/, 'the ending exchange\'s call asks for the ending form');
+  // Both roles retain the ending flag. Keep the approved words on a fresh
+  // review and the old words on a legacy continuation, including the fallback.
+  assert.equal(times(src, "const reviewSystem = (text, kind) => cache.legacyReview ? text : withCriterionWords(text, kind);"), 1);
+  assert.equal(times(src, "const judgeWords = session?.review.judge ?? reviewSystem;"), 1);
+  assert.equal(times(src, "personaSystem: (kind, seat, again) => judgeWords((kind === 'debate' ? layerDebateSystemFor : layerReplySystemFor)(config, seat, again, { ending: true }), kind), severity: severityOn, ending: { post: (seat, again) => reviewSystem(lastRoundPostSystem(config, seat, again), 'debate'), reply: (seat, again) => lastRoundReplySystem(config, seat, again) }"), 1);
 });

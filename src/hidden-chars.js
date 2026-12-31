@@ -22,7 +22,11 @@
 const cp = (...a) => String.fromCodePoint(...a);
 const SEPARATORS = [0x2028, 0x2029];
 const EXTRA = [0x2800, ...SEPARATORS];
-export const HIDDEN_CLASS_SOURCE = `\\p{Default_Ignorable_Code_Point}${cp(...EXTRA)}`;
+export const IGNORABLE_CLASS_SOURCE = '\\p{Default_Ignorable_Code_Point}';
+export const HIDDEN_CLASS_SOURCE = `${IGNORABLE_CLASS_SOURCE}${cp(...EXTRA)}`;
+// Identifiers and reader checks also distinguish Unicode format codes.
+export const hasFormatCode = text => /\p{Cf}/u.test(text);
+export const hasControlCode = text => /\p{Cc}/u.test(text);
 // C0 and C1 controls except tab, line feed and carriage return (terminal-safe removes them for display; the advice brief refuses them)
 const CONTROLS_SOURCE = '\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F-\\x9F';
 const QUIET_POINTS = [0xAD, 0x200C, 0x200D, 0xFE0F, 0x180B, 0x180C, 0x180D, 0x180F, 0x17B4, 0x17B5];

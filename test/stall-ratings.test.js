@@ -17,6 +17,24 @@
 // UB-12 on 6805be01: the whole-signature stall compares [H5a] with [H5a, X] at pass 5 and does not fire, so the premise `two escalations` fails first; on 2f215e1a (without the latest-position hunk) it fails at `X is the raiser's latest position: listed once` (closedLater drops X on the round-4 withdrawal and heardLaterWithout on the pass-4 gap).
 // UB-13 on 0dced70b (before the reopenedAfter hunk): RED at `the raiser's re-opened id is listed once` (standingFailures' own row check dropped it as closed by the sustain, and passedUpKeys kept it out of the not-asked list). On 6805be01: RED, first failing premise NOT pinned: layer 1 is parked in pass 4 on old source, so panel-4-raiser-alpha is never served and no re-raise is recorded; whether `two escalations` or `raised_again` fails first depends on whether the unanswered adopted copy stalls layer 2 into its own escalation (re-check at the box).
 // RED BASE 6805be01: the outcome rows have no `rated` / `stays_open`, an overrule closes the objection whatever its rating, a sustain below 4 ends the pass: UB-1, UB-2, UB-3, UB-5, UB-6, UB-7 and UB-8 fail at their first assertion on that; UB-4 PASSES there (it pins the ending).
+import { draftIdOf } from '../src/verdict-envelope.js';
+import { openObjectionsOf } from '../src/acceptance.js';
+import { openAtIds } from '../src/severity.js';
+import { setSpendFinish, earlyTasksFromReport } from '../src/chain.js';
+import './helpers/approved-session.js';
+import { CANDIDATE_RUN } from '../src/run-revision.js';
+import { noteId } from '../src/review-notes.js';
+import { reviewObligations } from '../src/owner-provenance.js';
+import { isAgreed, endingAgrees, endsNotAgreed } from '../src/ending.js';
+import { reviserEarlyFinishNote, earlyFinishAskSection } from './held-prompts/held-083-early.js';
+import { stopIdOf } from '../src/overseer-rounds.js';
+import { mkdtempSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { pinRoute } from '../src/route-decision.js';
+import { readRoute } from '../src/route-store.js';
+import { pauseStage, receiptCache, stageRequest } from '../src/stage-receipt.js';
+import { submitStageAnswer } from '../src/stage-submission.js';
 import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { runChain, setPromptSpy, setCache, setBudget, RoundStopped, ExternalPause } from '../src/chain.js';
@@ -59,12 +77,13 @@ const again = (f, lab = LOW) => rel(f, `continues ${objectionId(lab, f)}`);
 const OVERRULE = (id, who = 'mid-beta') => ({ [`rule-3-${who}`]: rules([{ id, ruling: 'overrule', reason: 'Section two sets the limit.' }]) });
 const withdraws = id => [{ id, status: 'withdrawn', evidence: 'It reads "The worker retries failed requests."' }];
 
-async function run({ held, script = {}, maxRounds = 6, ov = null, retags = null, stall = 2 } = {}) {
+async function run({ more = {}, extra = {}, held, script = {}, maxRounds = 6, ov = null, retags = null, stall = 2 } = {}) {
   const served = []; const prompts = new Map();
   setPromptSpy(p => { prompts.set(p.label, p); });   // 0.8.4 apply, group 7 (GL-IN): the spied prompts ride on the result and on a thrown stop (`e.prompts`, `e.config`)
   setHeldForTest(held);
-  setCache({ invalidate() {}, get(label) {
+  setCache({ invalidate() {}, get(label, hash) {
     served.push(label);
+    if (typeof script[label] === 'function') return script[label](hash);
     if (label in script) return { text: script[label], provider: 'mock', model: 'm', usage: { input: 0, output: 0 }, usd: 0 };
     const text = (label.startsWith('panel-') || label.startsWith('final-read-')) ? meets() : label.startsWith('revise-') ? `${DRAFT}\n\nRevision ${label.slice(7)}.` : DRAFT;
     return { text, provider: 'mock', model: 'm', usage: { input: 0, output: 0 }, usd: 0 };
@@ -73,9 +92,9 @@ async function run({ held, script = {}, maxRounds = 6, ov = null, retags = null,
   const builder = { provider: 'mock', model: 'mock-builder', lab: 'writer' };
   const config = { name: 'fixture-ratings', criteria: [CRITERION], signoff: 'unanimous', answer_back: { enabled: true }, dispute: { enabled: true, stall_rounds: stall },
     ...(ov ? { maxOverseerRounds: ov.rounds, layerRevisions: ov.bounds } : { maxRounds }),
-    seats: { builder, reviser: builder, critics: [seat(LOW, 1), seat('mid-beta', 2), seat('top-gamma', 3)] } };
+    seats: { builder, reviser: builder, critics: [seat(LOW, 1), seat('mid-beta', 2), seat('top-gamma', 3)] }, ...extra };
   let result;
-  try { result = await runChain({ request: 'Write a worker plan with a retry limit.', runId: 'r-ub', log: () => {}, config, ...(retags ? { retags } : {}) }); }
+  try { result = await runChain({ request: 'Write a worker plan with a retry limit.', runId: 'r-ub', ...more, log: () => {}, config, ...(retags ? { retags } : {}) }); }
   catch (e) { e.prompts = prompts; e.config = config; throw e; }
   return { result, served, config, prompts, report: JSON.parse(JSON.stringify(reportJsonShape({ runId: 'r-ub', chain: 'fixture-ratings', task: 't.md', result, config }))) };
 }
@@ -334,4 +353,231 @@ test('UB-13 item 5, a RE-OPENED id (correction 10g, the second hunk of the lates
   assert.equal(open.filter(o => o.id === idB).length, 1, 'the sustainer\'s adopted copy once, as its own');
   assert.equal(open.filter(o => o.id === idH5a).length, 1, 'H5a once');
   assert.equal(report.severity.open_at_end.find(o => o.id === idXu2)?.severity, 5, 'the reopened objection stands at its own rating (5)');
+});
+
+// The historical UB suite above keeps adoption. The internal revision under
+// test attaches the ruling to the original objection, including after replay.
+const support = { id: idX, ruling: 'sustain', reason: 'Still required.' };
+const corrected = DRAFT + ' Stop after three retries.';
+const quote = { id: idX, status: 'withdrawn', evidence: 'It reads "Stop after three retries."' };
+const lower = [{ pass: 4, id: idX, severity: 3, reason: 'Narrow impact.' }];
+const skip = { ladderSteps: [{ pass: 4, floor: 3, at: '2026-10-30T00:00:00Z' }] };
+const ov = { rounds: 3, bounds: { 1: 3, 2: 2 } };
+const ladder = { ...skip, ladder: { block: 2, visits: 2, credit: 3, exchange: 0 }, ladderRounds: 3 };
+function retained({ notes = false, rating = 5, pair = false, second = false, script, more, ...options } = {}) {
+  const seat = (lab, layer) => ({ provider: 'mock', model: 'mock-review-fixture', lab, maxTokens: 3000, layer });
+  const builder = { provider: 'mock', model: 'mock-builder', lab: 'writer' };
+  const judges = [seat(LOW, 1), seat('mid-beta', 2), ...(second ? [seat('mid-delta', 2)] : []), seat('top-gamma', 3)];
+  if (pair) judges.push(seat('top-zeta', 3));
+  const failure = { ...X5, severity: rating };
+  return run({ more: { runRevision: CANDIDATE_RUN, ...more }, maxRounds: 4, retags: lower, ...options,
+    held: { ...HELD, ...W6, ...CHECK, reviserEarlyFinishNote, earlyFinishAskSection,
+      handlerRetagBatch: data => ({ system: 'Rate.', user: JSON.stringify(data) }),
+      sustainRulings: ({ rows }) => JSON.stringify(rows) },
+    extra: { handoff: true, ...(notes && { reviewNotes: { enabled: true, perKind: 3 } }), seats: { builder, reviser: { ...builder, provider: 'external' }, critics: judges,
+      handoff: { ...builder, model: 'mock-handoff' } } },
+    script: { 'panel-1-raiser-alpha': objects(N(failure)), 'panel-2-raiser-alpha': objects(again(failure)),
+      'rule-3-mid-beta': rules([support]), 'rule-3-mid-delta': rules([{ ...support, reason: 'Open retry count.' }]),
+      'revise-3': corrected, 'build-check-1': answer('good_to_build', idX + ' corrected.'), ...script } });
+}
+
+function heldOpen({ result, report, prompts, served }) {
+  const [issue] = report.severity.sustains;
+  assert.deepEqual([issue.seat, issue.id, issue.holding, issue.resolution, issue.severity], [LOW, idX, true, null, 3]);
+  assert.equal(result.passed, false);
+  assert.equal(isAgreed(result), false);
+  assert.equal(endsNotAgreed(report), true);
+  assert.equal(endingAgrees({ ...report, ending: { kind: 'agreed' } }), false);
+  assert.equal(served.some(label => label.startsWith('build-check-')), false);
+  assert.deepEqual(openObjectionsOf(report).map(o => o.id), [idX]);
+  assert.deepEqual(openAtIds(report.severity.open_at_end), [idX]);
+  assert.equal(report.signed_text.open_objections, 1);
+  assert.deepEqual(report.signed_text.review.open.map(o => [o.id, o.lab, o.holding]), [[idX, LOW, true]]);
+  assert.deepEqual(report.severity.open_at_end.map(o => [o.id, o.severity, o.holding]), [[idX, 3, true]]);
+  assert.deepEqual(report.dispute.open_objections.map(o => o.id), [idX]);
+  assert.deepEqual(result.handoffText.open_objections.map(o => o.id), [idX]);
+  assert.ok(prompts.get('handoff').user.includes(idX));
+  assert.equal(report.severity.retags[0].cleared_by, undefined);
+  assert.equal(report.severity.swept.some(o => o.id === idX), false);
+  return issue;
+}
+
+for (const rating of [5, 8]) test(`a formal ${rating} lowered to 3 survives a skipped owner and a willing handler`, async () => {
+  const s = await retained({ rating, second: true, more: skip });
+  const issue = heldOpen(s);
+  const outcome = s.report.escalations[0].outcome[0];
+  assert.equal(outcome.adopted_as, undefined);
+  assert.equal(outcome.retained_by, LOW);
+  assert.deepEqual(issue.rulings.map(r => [r.seat, r.layer, r.pass, r.rated]),
+    [['mid-beta', 2, 3, rating], ['mid-delta', 2, 3, rating]]);
+  assert.equal(issue.created.pass, 1);
+  assert.equal(issue.last_seen, issue.revisions[0].from);
+  assert.notEqual(issue.last_seen, issue.revisions[0].to);
+  assert.equal(issue.revisions[0].layer, 2);
+  assert.equal(s.served.includes('panel-3-top-gamma'), false);
+  assert.equal(s.served.includes('panel-4-raiser-alpha'), false);
+  const writer = s.prompts.get('revise-3').user;
+  assert.equal(writer.split(X5.problem).length, 2);
+  for (const r of issue.rulings) assert.ok(writer.includes(r.reason));
+});
+
+test('the next available visit returns the changed draft to its owner exactly once', async () => {
+  const id = ' ' + idX.toUpperCase() + ' ';
+  const s = await retained({ ov, more: ladder, script: { 'panel-5-raiser-alpha': meets([{ ...quote, id }]) } });
+  assert.equal(s.served.includes('panel-4-raiser-alpha'), false);
+  assert.equal(s.served.includes('revise-4'), false);
+  assert.deepEqual(s.served.filter(k => /^panel-5-raiser/.test(k)), ['panel-5-raiser-alpha']);
+  const owner = s.prompts.get('panel-5-raiser-alpha').user;
+  assert.ok(owner.includes(idX) && owner.includes('Stop after three retries.'));
+  const [issue] = s.report.severity.sustains;
+  assert.equal(issue.holding, false);
+  assert.equal(issue.last_seen, issue.revisions[0].to);
+  assert.deepEqual(issue.resolution, { seat: LOW, pass: 5, draft: issue.last_seen, how: 'answer_back', evidence: quote.evidence });
+  assert.equal(s.report.severity.retags[0].cleared_by, undefined);
+  assert.equal(s.report.severity.withdrawn[0].cleared_by, 'fix');
+  assert.equal(isAgreed(s.report), true);
+  assert.equal(s.served.filter(k => k.startsWith('build-check-')).length, 1);
+  assert.equal(s.result.handoffText.open_objections, undefined);
+});
+
+test('a skipped visit uses the last available overseer round and can finish unresolved', async () => {
+  const more = { ...ladder, ladderRounds: 1 };
+  const stopped = await retained({ ov, more }).catch(e => e);
+  assert.ok(stopped instanceof RoundStopped);
+  assert.equal(stopped.stop.kind, 'overseer_cap');
+  assert.equal(stopped.partial.severityRun.sustains[0].holding, true);
+  const finish = { kind: stopped.stop.kind, stop: stopIdOf(stopped.stop), choice: 'finish' };
+  const s = await retained({ ov, more: { ...more, roundChoices: [finish] } });
+  heldOpen(s);
+  assert.equal(s.served.some(k => k.startsWith('panel-5')), false);
+});
+
+test('early finish carries the task to handoff without declaring agreement', async () => {
+  const s = await retained({ ov, script: { 'revise-3': DRAFT + '\nEARLY-FINISH: narrow change.' } });
+  heldOpen(s);
+  assert.equal(s.result.stop.kind, 'early_finish');
+  assert.deepEqual(s.result.stop.items.map(i => i.id), [idX]);
+});
+
+test('early finish separates the retained defect from an optional idea, including on regeneration', async () => {
+  const idea = 'Offer a themed countdown.';
+  const optional = noteId('idea', idea);
+  const first = { ...JSON.parse(objects(N(X5))), ideas: [{ text: idea }] };
+  const s = await retained({ notes: true, ov, script: {
+    'panel-1-raiser-alpha': JSON.stringify(first),
+    'revise-3': DRAFT + '\nEARLY-FINISH: narrow change.',
+    handoff: 'Keep retry behaviour explicit.\n\nNOTE-TAKEN: ' + optional,
+  } });
+  heldOpen(s);
+  const view = reviewObligations(s.report);
+  assert.deepEqual(view.open.map(o => o.id), [idX]);
+  assert.ok(view.suggestions.some(i => i.id === optional && i.reviewedWork === false));
+  const active = earlyTasksFromReport(s.report);
+  assert.deepEqual(active.map(t => t.id), [idX]);
+  assert.ok(!JSON.stringify(active).includes(idea));
+  assert.ok(!s.result.handoff.includes(idea));
+});
+
+test('one raiser, two issues, one formal ruling, only the corrected issue withdrawn', async () => {
+  const idY = objectionId(LOW, Y6);
+  const script = { 'panel-2-raiser-alpha': objects(again(X5), N(Y6)),
+    'panel-4-raiser-alpha': objectsAnswering([again(Y6)], [quote]) };
+  const stopped = await retained({ script }).catch(e => e);
+  assert.ok(stopped instanceof RoundStopped);
+  assert.equal(stopped.partial.severityRun.sustains[0].holding, false);
+  const finish = { kind: stopped.stop.kind, stop: stopIdOf(stopped.stop), choice: 'finish' };
+  const { report, prompts } = await retained({ script, more: { roundChoices: [finish] } });
+  for (const k of ['revise-3', 'panel-4-raiser-alpha']) {
+    assert.ok(prompts.get(k).user.includes(idX) && prompts.get(k).user.includes(idY));
+  }
+  assert.deepEqual(report.answer_back.at(-1).objection_ids.sort(), [idX, idY].sort());
+  assert.deepEqual(report.severity.sustains.map(i => [i.id, i.holding]), [[idX, false]]);
+  assert.deepEqual(report.severity.open_at_end.map(i => i.id), [idY]);
+  assert.deepEqual(report.dispute.open_objections.map(i => i.id), [idY]);
+  assert.deepEqual(report.signed_text.review.open.map(i => i.id), [idY]);
+});
+
+for (const [label, reply] of [
+  ['unanswered', meets()], ['unreadable', '?'], ['pass', JSON.stringify({ pass: true, pass_reason: 'Nothing else.' })],
+  ['unsupported withdrawal', meets([{ ...quote, evidence: 'probably fixed' }])],
+  ['conflicting withdrawal', meets([quote, { id: idX, status: 'sustained', evidence: 'Still needed.' }])],
+]) test(`a ${label} response never releases the owner hold`, async () => {
+  const script = Object.fromEntries(['', '-reask1', '-reask2', '-solo', '-solo-reask1', '-solo-reask2']
+    .map(tail => ['panel-4-raiser-alpha' + tail, reply]));
+  heldOpen(await retained({ script }));
+});
+
+test('a paused revision pins the hold with its answer and replays the same ruling', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sustain-replay-'));
+  const stage = 'revise-3', actor = 'editor', method = { id: 'existing', version: 'v1' };
+  const id = 'revision', grant = 'review', scope = 'ordinary', runId = basename(dir);
+  const choice = { stage, actor, purpose: id, recipients: [actor], channels: ['mcp'], branch: 'ordinary',
+    inputs: [{ id: 'draft', version: 'v1' }], stop: 'answer', bound: 0 };
+  const authority = { grant, scope, run: runId, channels: choice.channels, recipients: [actor],
+    sources: [{ ...choice.inputs[0], to: [actor], purposes: [id] }] };
+  const context = { runRevision: CANDIDATE_RUN, actor, purpose: id, authority, supported: method, fingerprint: 'v1' };
+  pinRoute(dir, context, { run: runId, scope, grant, method, seed: 'abc', roster: [actor],
+    decisions: [{ id, after: [], choices: [choice] }] });
+  const cache = receiptCache(dir, 'v1', () => context);
+  const options = { more: { runId, ...skip }, script: { [stage]: hash => cache.get(stage, hash) } };
+  const paused = await retained(options).catch(e => e);
+  assert.ok(paused instanceof ExternalPause);
+  assert.equal(paused.label, stage);
+  const before = paused.partial.severityRun.sustains[0];
+  assert.ok(before.holding);
+  assert.equal(before.run, runId);
+  assert.ok(pauseStage(dir, context, { id, choice }, paused, 'v1', 'mcp').accepted);
+  const ticket = stageRequest(dir, context, stage).ticket;
+  assert.equal(submitStageAnswer(dir, stage, corrected, { stageContext: { ...context, ticket } }).outcome, 'accepted');
+  const stored = readRoute(dir).steps[0].execution;
+  assert.deepEqual(stored.sustains, [before]);
+  for (let i = 0; i < 2; i++) {
+    const after = heldOpen(await retained(options));
+    assert.deepEqual(after.rulings, before.rulings);
+    assert.deepEqual(after.created, before.created);
+    assert.equal(after.revisions.length, 1);
+  }
+  assert.deepEqual(readRoute(dir).steps[0].execution, stored);
+});
+
+test('a top-layer rating choice never clears a hold or replaces the pending owner review', async () => {
+  const vote = severity => JSON.stringify({ ...JSON.parse(meets()),
+    retags: [{ id: idX, severity, reason: 'Impact changed.' }] });
+  const reply = JSON.stringify({ pass: 4, sha: draftIdOf(corrected),
+    picks: [{ id: idX, pick: 3, reasons: idX + ' affects the optional queue.' }] });
+  const opts = { more: skip, retags: null, pair: true, script: { 'panel-4-top-gamma': vote(3),
+    'panel-4-top-zeta': vote(6), 'retag-pick-1': reply, 'panel-5-raiser-alpha': meets([quote]) } };
+  const last = await retained(opts);
+  heldOpen(last);
+  assert.deepEqual(last.report.severity.retags.map(r => [r.applied_to, r.picked_by]), [[3, 'handler'], [3, 'handler']]);
+  const next = await retained({ ...opts, maxRounds: 5 });
+  assert.equal(next.served.includes('revise-4'), false);
+  assert.equal(next.served.filter(k => k === 'retag-pick-1').length, 1);
+  assert.equal(next.report.severity.sustains[0].resolution.pass, 5);
+  assert.equal(next.result.passed, true);
+});
+
+test('finishing at a spending stop before the owner can answer leaves the task open', async () => {
+  try {
+    setSpendFinish({ capName: 'fixture' });
+    const s = await retained({ script: { 'panel-4-raiser-alpha': () => null } });
+    heldOpen(s);
+    assert.equal(s.result.stop.kind, 'budget_stop');
+    assert.equal(s.result.answerBackReplies.some(r => r.round === 4), false);
+  } finally { setSpendFinish(null); }
+});
+
+test('removing an optional retry queue needs a real change and the original review', async () => {
+  const removed = 'The worker sends once. No retry queue remains.';
+  const withdrawal = { ...quote, evidence: 'It says "No retry queue remains."' };
+  const script = { 'panel-4-raiser-alpha': meets([withdrawal]) };
+  heldOpen(await retained({ script }));
+  const gone = await retained({ script: { ...script, 'revise-3': removed } });
+  assert.equal(gone.result.passed, true);
+  assert.ok(gone.prompts.get('panel-4-raiser-alpha').user.includes(removed));
+  assert.equal(gone.report.severity.sustains[0].resolution.evidence, withdrawal.evidence);
+  // A shared retry path still exists and the judge expressly keeps the defect.
+  const remaining = await retained({ script: { 'revise-3': removed + ' Manual retries still run without a limit.',
+    'panel-4-raiser-alpha': meets([{ id: idX, status: 'sustained', evidence: 'Manual retries still run.' }]) } });
+  heldOpen(remaining);
 });

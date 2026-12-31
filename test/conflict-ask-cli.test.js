@@ -2,6 +2,7 @@
 // Offline, $0: every judge and the decider is an OpenRouter-shaped seat served by its own loopback stub that answers from a SCRIPT (call number -> reply), so the swing of rule R happens exactly when the script says; the writer is a mock.
 // The decider's prompt words are held until Muad's yes, so the CLI child is started with test/helpers/inject-decider.js (--import), which records the DRAFTED words for that process only.
 import test from 'node:test';
+import { checkedStop } from './helpers/partial-stop-schema.js';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -62,7 +63,7 @@ test('CD-22 (real verbs): the swing stops the run at exit 25; a plain resume say
     assert.equal(first.code, EXIT_CONFLICT_ASKED, first.out);
     assert.ok(existsSync(join(rd, 'STOPPED-conflict.json')) && !existsSync(join(rd, 'report.json')), 'a stop, not a finished run');
     assert.equal(readStoppedMarker(rd).stoppedBy, 'conflict');
-    const stop = JSON.parse(readFileSync(join(rd, 'report-partial.json'), 'utf8')).stop;
+    const stop = checkedStop(JSON.parse(readFileSync(join(rd, 'report-partial.json'), 'utf8')), 'conflict');
     assert.deepEqual([stop.kind, stop.pass, stop.conflicts[0].ids, stop.conflicts[0].decider_prevail], ['conflict', 3, [idX, idY], idY]);
     for (const piece of ['The conflict decider asks you to choose', '--prevail 1=<', 'Over MCP there is no verb']) assert.ok(first.out.includes(piece), `${piece}\n${first.out}`);
     const res = runResumability(rd, {}); assert.deepEqual([res.resumable, res.needs], [true, 'person_choice']);
